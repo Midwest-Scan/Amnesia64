@@ -13,7 +13,7 @@ namespace hpl {
 namespace flex {
 
 	// Resolve just the SDK functions we use. HPL2 is also linked into the
-	// editors, which must be able to start without FleX or the CUDA runtime.
+	// editors, which must be able to start without either FleX runtime.
 	class cRuntime
 	{
 		HMODULE mModule = nullptr;
@@ -53,6 +53,18 @@ namespace flex {
 
 		bool Load()
 		{
+			// Select a compute backend at launch without changing the OpenGL
+			// renderer. Never silently fall back when comparing the two solvers.
+			wchar_t choice[16] = {};
+			const DWORD length = GetEnvironmentVariableW(L"HPL_FLEX_BACKEND", choice, _countof(choice));
+			const bool d3d11 = length < _countof(choice) && _wcsicmp(choice, L"d3d11") == 0;
+			if(length >= _countof(choice) || (length && !d3d11 && _wcsicmp(choice, L"cuda") != 0))
+			{
+				Warning("FleX: invalid HPL_FLEX_BACKEND. Use cuda or d3d11.\n");
+				return false;
+			}
+			const char* backend = d3d11 ? "D3D11" : "CUDA";
+
 			// The working directory is the game data folder. Only load the
 			// staged binaries beside this executable and OS dependencies.
 			wchar_t path[32768];
@@ -60,31 +72,32 @@ namespace flex {
 			if(!len || len >= _countof(path)) return false;
 			std::wstring dll(path, len);
 			dll.resize(dll.find_last_of(L'\\') + 1);
-			dll += L"FleX\\NvFlexReleaseCUDA_x64.dll";
+			dll += d3d11 ? L"FleX\\NvFlexReleaseD3D_x64.dll" : L"FleX\\NvFlexReleaseCUDA_x64.dll";
 			mModule = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
 			if(!mModule)
 			{
-				Warning("Cannot load FleX CUDA runtime (Windows error %lu). Check the FleX folder beside the executable.\n", GetLastError());
+				Warning("Cannot load FleX %s runtime (Windows error %lu). Check the FleX folder beside the executable.\n", backend, GetLastError());
 				return false;
 			}
 
 #define HPL_FLEX_RESOLVE(name) \
-			if(!(name = Resolve<decltype(name)>("NvFlex" #name))) { Warning("FleX runtime missing NvFlex" #name "\n"); return false; }
+			if(!(name = Resolve<decltype(name)>("NvFlex" #name))) { Warning("FleX %s runtime missing NvFlex" #name "\n", backend); return false; }
 			HPL_FLEX_FUNCTIONS(HPL_FLEX_RESOLVE)
 #undef HPL_FLEX_RESOLVE
 #undef HPL_FLEX_FUNCTIONS
 			// Keep the solver usable if an older runtime lacks a rendering output.
 			GetSmoothParticles = Resolve<decltype(GetSmoothParticles)>("NvFlexGetSmoothParticles");
 			GetAnisotropy = Resolve<decltype(GetAnisotropy)>("NvFlexGetAnisotropy");
+			// Leave the Direct3D device and context null so FleX owns them.
 			NvFlexInitDesc desc = {};
-			desc.computeType = eNvFlexCUDA;
+			desc.computeType = d3d11 ? eNvFlexD3D11 : eNvFlexCUDA;
 			mpLibrary = Init(NV_FLEX_VERSION, Report, &desc);
 			if(!mpLibrary)
 			{
-				Warning("FleX could not initialize CUDA.\n");
+				Warning("FleX could not initialize %s.\n", backend);
 				return false;
 			}
-			Log("FleX 1.2 initialized on %s (CUDA)\n", GetDeviceName(mpLibrary));
+			Log("FleX 1.2 initialized on %s (%s)\n", GetDeviceName(mpLibrary), backend);
 			return true;
 		}
 

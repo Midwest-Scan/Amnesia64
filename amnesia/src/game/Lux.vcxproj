@@ -401,7 +401,12 @@
     <ItemGroup>
       <FlexFile Include="$(FlexSdk)\bin\win64\NvFlexReleaseCUDA_x64.dll;$(FlexSdk)\bin\win64\cudart64_92.dll;$(FlexSdk)\LICENSE.txt" />
     </ItemGroup>
+    <ItemGroup Condition="Exists('$(FlexSdk)\bin\win64\NvFlexReleaseD3D_x64.dll')">
+      <FlexFile Include="$(FlexSdk)\bin\win64\NvFlexReleaseD3D_x64.dll;$(FlexSdk)\bin\win64\GFSDK_Aftermath_Lib.x64.dll;$(FlexSdk)\bin\win64\amd_ags_x64.dll;$(FlexSdk)\bin\win64\nvToolsExt64_1.dll" />
+      <FlexAgsLicense Include="$(FlexSdk)\external\ags_lib\LICENSE.txt" />
+    </ItemGroup>
     <Copy SourceFiles="@(FlexFile)" DestinationFolder="$(TargetDir)FleX\" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(FlexAgsLicense)" DestinationFolder="$(TargetDir)FleX\ags_lib\" SkipUnchangedFiles="true" />
   </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

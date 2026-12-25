@@ -61,6 +61,19 @@ executable. Keep that folder with the executable if you move it. The game
 still builds without the SDK and starts without the runtime. Simulation
 requires a compatible NVIDIA GPU and driver. Check `hpl.log` for diagnostics.
 
+### Trying the Direct3D 11 solver
+
+Run `.\HPL2\dependencies\Setup-FleX.ps1 -IncludeD3D11` and build Lux to
+stage both runtimes. This switch also works with `-Archive`. The renderer
+continues to use OpenGL with either solver.
+
+In Visual Studio, add `HPL_FLEX_BACKEND=d3d11` to **Lux → Properties →
+Debugging → Environment** for the configuration you launch. Restart the game
+and check the FleX initialization line in `hpl.log` for `(D3D11)`. Remove
+the entry or set it to `cuda` to restore the default. An invalid selection
+or unavailable runtime disables FleX and logs a warning without switching
+backends.
+
 ### Placing a FleX rigid body
 
 Copy [wood_box02.flex](HPL2/examples/FleX/wood_box02.flex) into the game's
@@ -237,6 +250,9 @@ bodies always use their original meshes.
 
 After building Lux, run the GPU integration test in a Visual Studio Developer
 PowerShell from the repository root. Use the same configuration as Lux.
+To test Direct3D 11, set `$env:HPL_FLEX_BACKEND = 'd3d11'` in that shell
+before running the command. Use `Remove-Item Env:HPL_FLEX_BACKEND` afterward
+to restore the default.
 
 ```powershell
 MSBuild.exe HPL2\tests\FlexSmoke.vcxproj /t:Run /p:Configuration=Release /p:Platform=x64
