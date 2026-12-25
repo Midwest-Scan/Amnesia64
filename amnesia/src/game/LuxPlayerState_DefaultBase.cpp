@@ -20,6 +20,9 @@
 #include "LuxPlayerState_DefaultBase.h"
 
 #include "LuxPlayer.h"
+#include "LuxPlayerState_InteractGrab.h"
+#include "LuxMap.h"
+#include "LuxMapHandler.h"
 #include "LuxMapHelper.h"
 #include "LuxProp.h"
 #include "LuxMoveState.h"
@@ -37,6 +40,8 @@
 iLuxPlayerState_DefaultBase::iLuxPlayerState_DefaultBase(cLuxPlayer *apPlayer, eLuxPlayerState aType) : iLuxPlayerState(apPlayer, aType)
 {
 	mbCurrentEntityHasOutline = false;
+	mlFlexRigidInFocus = 0;
+	mfFlexGrabDistance = gpBase->mpGameCfg->GetFloat("Player_Interaction","Grab_DefaultMaxFocusDist",2.0f);
 
 	/////////////////////////////
 	//Load crosshair gfx
@@ -67,10 +72,9 @@ iLuxPlayerState_DefaultBase::~iLuxPlayerState_DefaultBase()
 
 void iLuxPlayerState_DefaultBase::OnEnterState(eLuxPlayerState aPrevState)
 {
-	mpBodyInFocus = NULL;
-	mpEntityInFocus = NULL;
+	ClearFocus();
 
-    ImplementedOnEnterState(aPrevState);
+	ImplementedOnEnterState(aPrevState);
 }
 
 //-----------------------------------------------------------------------
@@ -80,33 +84,85 @@ void iLuxPlayerState_DefaultBase::OnLeaveState(eLuxPlayerState aNewState)
 	gpBase->mpEffectRenderer->ClearOutlineObjects();
 
 	ImplementedOnLeaveState(aNewState);
+	ClearFocus();
 }
 
 //-----------------------------------------------------------------------
 
 void iLuxPlayerState_DefaultBase::OnMapEnter(cLuxMap *apMap)
 {
-	
+	ClearFocus();
 }
 
 //-----------------------------------------------------------------------
 
 void iLuxPlayerState_DefaultBase::OnMapLeave(cLuxMap *apMap)
 {
-	mpBodyInFocus = NULL;
-	mpEntityInFocus = NULL;
+	ClearFocus();
 }
 
 //-----------------------------------------------------------------------
 
 void iLuxPlayerState_DefaultBase::Update(float afTimeStep)
 {
+	UpdateFocus();
+
+	//update implemented class
+	ImplementedUpdate(afTimeStep);
+}
+
+//-----------------------------------------------------------------------
+
+void iLuxPlayerState_DefaultBase::ClearFocus()
+{
+	mpBodyInFocus = NULL;
+	mpEntityInFocus = NULL;
+	mlFlexRigidInFocus = 0;
+	mfFocusDistance = 0;
+	mpPlayer->SetEntityInFocus(NULL);
+	mpPlayer->SetBodyInFocus(NULL);
+	mpPlayer->SetCurrentFocusDistance(0);
+	mpPlayer->SetFocusText(_W(""));
+}
+
+//-----------------------------------------------------------------------
+
+void iLuxPlayerState_DefaultBase::UpdateFocus()
+{
+	cLuxMap *pMap = gpBase->mpMapHandler->GetCurrentMap();
+	if(!pMap || !pMap->GetPhysicsWorld())
+	{
+		ClearFocus();
+		gpBase->mpEffectRenderer->ClearOutlineObjects();
+		return;
+	}
+
 	/////////////////////////////////////////
 	// Get the entity currently in focus
 	cCamera *pCam = mpPlayer->GetCamera();
 
-	gpBase->mpMapHelper->GetClosestEntity(	pCam->GetPosition(), pCam->GetForward(), 20.0f, 
+	gpBase->mpMapHelper->GetClosestEntity(	pCam->GetPosition(), pCam->GetForward(), 20.0f,
 											&mfFocusDistance,&mpBodyInFocus,&mpEntityInFocus);
+
+	// The Newton hit includes walls without an entity. Never pick through one.
+	mlFlexRigidInFocus = 0;
+	if((mType == eLuxPlayerState_Normal || mType == eLuxPlayerState_HandObject) &&
+		mpPlayer->GetCurrentMoveStateData()->GetAllowsInteraction())
+	{
+		// Some Newton entities can be used from beyond grab reach.
+		float fDistance = mfFlexGrabDistance;
+		if(mpEntityInFocus) fDistance = cMath::Max(fDistance, mpEntityInFocus->GetMaxFocusDistance());
+		fDistance = cMath::Min(fDistance, mfFocusDistance);
+		const int lHandle = pMap->GetPhysicsWorld()->PickFlexRigid(pCam->GetPosition(), pCam->GetForward(), fDistance);
+		if(lHandle != 0 && fDistance < mfFocusDistance)
+		{
+			// Disabled or out-of-reach meshes still block objects behind them.
+			mpBodyInFocus = NULL;
+			mpEntityInFocus = NULL;
+			if(lHandle > 0 && fDistance < mfFlexGrabDistance) mlFlexRigidInFocus = lHandle;
+			mfFocusDistance = fDistance;
+		}
+	}
 	mvFocusPos = pCam->GetPosition() + pCam->GetForward()*mfFocusDistance;
 
 	AddOutlineObjects(mpBodyInFocus,mpEntityInFocus, mvFocusPos);
@@ -120,10 +176,9 @@ void iLuxPlayerState_DefaultBase::Update(float afTimeStep)
 		mpPlayer->SetFocusText(mpEntityInFocus->GetFocusText());
 	else
 		mpPlayer->SetFocusText(_W(""));
-
-	//update implemented class
-	ImplementedUpdate(afTimeStep);
 }
+
+//-----------------------------------------------------------------------
 
 void iLuxPlayerState_DefaultBase::PostUpdate(float afTimeStep)
 {
@@ -160,10 +215,25 @@ bool iLuxPlayerState_DefaultBase::OnDoAction(eLuxPlayerAction aAction,bool abPre
 		// Pressed
 		if(abPressed)
 		{
+			if(HasFlexFocus())
+			{
+				// A body may have moved, disappeared or become occluded since the last tick.
+				const int lHandle = mlFlexRigidInFocus;
+				UpdateFocus();
+				if(mlFlexRigidInFocus != lHandle) return false;
+
+				cLuxPlayerState_InteractGrab *pGrab = static_cast<cLuxPlayerState_InteractGrab*>(
+					mpPlayer->GetStateData(eLuxPlayerState_InteractGrab));
+				pGrab->BeginFlexGrab(lHandle, mvFocusPos);
+				if(mpPlayer->GetCurrentState() != eLuxPlayerState_InteractGrab) ClearFocus();
+				return false;
+			}
 			if(CanInteractWithEntity())
 			{
-				mpEntityInFocus->OnInteract(mpBodyInFocus,mvFocusPos);
-				mpEntityInFocus->RunInteractCallbackFunc();
+				// OnInteract may change the state and clear the focus.
+				iLuxEntity *pEntity = mpEntityInFocus;
+				pEntity->OnInteract(mpBodyInFocus,mvFocusPos);
+				pEntity->RunInteractCallbackFunc();
 			}
 			return false;
 		}
@@ -176,7 +246,14 @@ bool iLuxPlayerState_DefaultBase::OnDoAction(eLuxPlayerAction aAction,bool abPre
 //-----------------------------------------------------------------------
 
 cGuiGfxElement* iLuxPlayerState_DefaultBase::GetCrosshair()
-{ 
+{
+	if(HasFlexFocus())
+	{
+		if(mpPlayer->GetFocusIconStyle()==eLuxFocusIconStyle_Default)
+			return mvFocusCrosshairGfx[eLuxFocusCrosshair_Grab];
+		return mpSimpleInteractCrosshairGfx;
+	}
+
 	if(mpEntityInFocus && mfFocusDistance < mpEntityInFocus->GetMaxFocusDistance())
 	{
 		eLuxFocusCrosshair crossHair = mpEntityInFocus->GetFocusCrosshair(mpBodyInFocus, mvFocusPos);

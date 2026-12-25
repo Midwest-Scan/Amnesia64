@@ -63,7 +63,7 @@ Model Editor export or changes to `EntityTypes.cfg` are needed.
     <ModelData>
         <Mesh Filename="entities/container/wood_box02/wood_box02.dae" />
     </ModelData>
-    <FlexRigidBody Mass="12" Stiffness="1" ParticleExpansion="0" />
+    <FlexRigidBody Mass="12" Stiffness="1" ParticleExpansion="0" Grabbable="true" />
     <UserDefinedVariables EntityType="FlexRigid" />
 </Entity>
 ```
@@ -74,6 +74,7 @@ Model Editor export or changes to `EntityTypes.cfg` are needed.
 | `Mass` | Required positive mass in kg, distributed uniformly among the samples. |
 | `Stiffness` | Shape matching strength in (0, 1]. Defaults to 1. |
 | `ParticleExpansion` | Surface particle offset in metres along the sampled outward normal. Defaults to 0. Magnitude must be less than 0.0325 m. |
+| `Grabbable` | Set to `true` to allow grabbing and throwing. Defaults to `false`. Applies to all placements of this asset. |
 
 Use a closed, consistently wound triangle mesh without bones or animations.
 All visible submeshes form one rigid body. Use finite, positive placement
@@ -88,11 +89,22 @@ at this resolution. Invalid geometry, insufficient samples, missing runtime
 or exhausted solver capacity cause the affected placement to be skipped and
 logged. Inactive placements are skipped.
 
-FleX props collide with fluid, other FleX bodies and the existing Newton
-collision geometry. They cannot push Newton bodies, support the player,
-or participate in Lux grabbing, scripted prop interactions or collision
-effects. Saves restore map placements by ID with their position and rotation.
-They restart at rest. Fluid is transient.
+### Grabbing and throwing
+
+The example box opts in. For an older copy, add `Grabbable="true"` to the
+`FlexRigidBody` element and reload the map. Aim at the visible mesh within
+normal grab reach. Using the default bindings, hold **left mouse** to pick it up,
+scroll to adjust the distance, and hold **R** while moving the mouse to rotate.
+Release **left mouse** to drop it or press **right mouse** to throw it.
+
+Lux uses its usual position and rotation controllers and the wooden box's
+grab settings. The asset mass affects player movement. While held, the body
+ignores the holder and still collides with fluid, other FleX bodies and
+Newton geometry. FleX props cannot push Newton bodies, support the player,
+or trigger scripted prop interactions or collision effects.
+
+Saves restore placements by ID with their position and rotation. A held box
+reloads at rest with the player's hands free. Fluid is transient.
 
 ### Fluid controls
 
@@ -123,5 +135,6 @@ MSBuild.exe HPL2\tests\FlexSmoke.vcxproj /t:Run /p:Configuration=Release /p:Plat
 ```
 
 The test covers XML validation, mesh sampling, cache reuse, pivot transforms,
-fluid and rigid collisions, removal during motion, clearing, restarting and
-capacity. It requires no game assets or window.
+throw velocity, spin, holder collision filtering, fluid and rigid collisions,
+removal during motion, clearing, restarting and capacity. It requires no game
+assets or window.

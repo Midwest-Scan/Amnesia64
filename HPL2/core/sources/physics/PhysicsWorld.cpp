@@ -35,6 +35,8 @@
 #include "graphics/LowLevelGraphics.h"
 #include "scene/World.h"
 #include "scene/MeshEntity.h"
+#include "scene/SubMeshEntity.h"
+#include "graphics/SubMesh.h"
 #include "system/Platform.h"
 #include "scene/SoundEntity.h"
 
@@ -49,6 +51,7 @@ namespace hpl {
 		{
 			int handle;
 			cMatrixf initial, pose, scale;
+			bool grabbable;
 		};
 		cFlexMeshCache cache;
 		std::map<cMeshEntity*, cInstance> instances;
@@ -226,7 +229,7 @@ namespace hpl {
 	}
 
 	cMeshEntity* iPhysicsWorld::CreateFlexRigid(const tString& name, cMesh* mesh, const cMatrixf& transform,
-		const cVector3f& scale, float mass, float stiffness, float expansion, tString& error)
+		const cVector3f& scale, float mass, float stiffness, float expansion, tString& error, bool grabbable)
 	{
 		if(!mpWorld)
 		{
@@ -252,7 +255,7 @@ namespace hpl {
 		const cMatrixf scaling = cMath::MatrixScale(scale);
 		entity->SetMatrix(cMath::MatrixMul(transform, scaling));
 		mpFlexBindings->instances.emplace(entity, cFlexBindings::cInstance{
-			handle, transform, transform, scaling});
+			handle, transform, transform, scaling, grabbable});
 		Log("FleX: created rigid '%s' (%zu particles, mesh cache size %zu).\n",
 			name.c_str(), samples->size(), mpFlexBindings->cache.Size());
 		return entity;
@@ -266,6 +269,59 @@ namespace hpl {
 		if(it == bodies.end()) return;
 		if(mpFlex) mpFlex->RemoveRigid(it->second.handle);
 		bodies.erase(it);
+	}
+
+	int iPhysicsWorld::PickFlexRigid(const cVector3f& origin, const cVector3f& direction, float& distance) const
+	{
+		if(!mpFlexBindings || !(distance > 0)) return 0;
+		int hit = 0;
+		for(const auto& entry : mpFlexBindings->instances)
+		{
+			cMeshEntity* entity = entry.first;
+			if(!entity->IsActive() || !entity->IsVisible()) continue;
+			for(int i = 0; i < entity->GetSubMeshEntityNum(); ++i)
+			{
+				auto* sub = entity->GetSubMeshEntity(i);
+				if(!sub->IsVisible() || sub->GetSubMesh()->IsCollideShape()) continue;
+				const cVector3f end = origin + direction * distance;
+				auto* bounds = sub->GetBoundingVolume();
+				if(!cMath::CheckPointInAABBIntersection(origin, bounds->GetMin(), bounds->GetMax()) &&
+					!cMath::CheckAABBLineIntersection(bounds->GetMin(), bounds->GetMax(), origin, end, nullptr, nullptr))
+					continue;
+
+				// Pick the visible surface, including thin details between samples.
+				float t;
+				if(cMath::CheckLineTriVertexBufferIntersection(origin, end, cMath::MatrixInverse(sub->GetWorldMatrix()),
+					sub->GetVertexBuffer(), nullptr, &t, nullptr, false) && t < 1)
+				{
+					distance *= t;
+					hit = entry.second.grabbable ? entry.second.handle : -1;
+				}
+			}
+		}
+		return hit;
+	}
+
+	bool iPhysicsWorld::GetFlexRigidMotion(int handle, cFlexRigidMotion& motion) const
+	{
+		return mpFlex && mpFlex->GetRigidMotion(handle, motion);
+	}
+
+	bool iPhysicsWorld::SetFlexRigidVelocity(int handle, const cVector3f& linear, const cVector3f& angular)
+	{
+		return mpFlex && mpFlex->SetRigidVelocity(handle, linear, angular);
+	}
+
+	bool iPhysicsWorld::SetHeldFlexRigid(int handle, iCharacterBody* player)
+	{
+		if(!mpFlex) return false;
+		if(!handle) return mpFlex->SetHeldRigid(0, player);
+		// Enforce the asset's opt-in even for callers that bypass picking.
+		if(mpFlexBindings)
+			for(const auto& entry : mpFlexBindings->instances)
+				if(entry.second.handle == handle)
+					return entry.second.grabbable && mpFlex->SetHeldRigid(handle, player);
+		return false;
 	}
 
 	std::map<int, cMatrixf> iPhysicsWorld::GetFlexRigidTransforms() const

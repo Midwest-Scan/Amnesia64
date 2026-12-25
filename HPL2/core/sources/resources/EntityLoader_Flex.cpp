@@ -45,6 +45,12 @@ namespace hpl {
 		else if(!ReadFlexNumber(rigid, "ParticleExpansion", mfExpansion)
 			|| std::abs(mfExpansion) >= iPhysicsWorld::FlexSpacing * 0.5f)
 			error = "ParticleExpansion magnitude must be less than half the particle spacing in metres";
+		else
+		{
+			const tString value = cString::ToLowerCase(rigid->GetAttributeString("Grabbable", "false"));
+			if(value == "true" || value == "1") mbGrabbable = true;
+			else if(value != "false" && value != "0") error = "Grabbable must be true or false";
+		}
 		return error.empty();
 	}
 
@@ -78,7 +84,7 @@ namespace hpl {
 		if(!mesh) return reject("Cannot load mesh");
 
 		cMeshEntity* entity = world->GetPhysicsWorld()->CreateFlexRigid(name, mesh,
-			transform, scale, asset.mfMass, asset.mfStiffness, asset.mfExpansion, error);
+			transform, scale, asset.mfMass, asset.mfStiffness, asset.mfExpansion, error, asset.mbGrabbable);
 		if(!entity)
 		{
 			manager->Destroy(mesh);

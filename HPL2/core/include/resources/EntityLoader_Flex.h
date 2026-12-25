@@ -12,6 +12,7 @@ namespace hpl {
 		float mfMass = 0;
 		float mfStiffness = 1;
 		float mfExpansion = 0;
+		bool mbGrabbable = false;
 
 		bool Parse(cXmlElement* apRoot, tString& asError);
 	};

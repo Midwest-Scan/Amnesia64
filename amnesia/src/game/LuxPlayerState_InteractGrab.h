@@ -23,12 +23,11 @@
 //----------------------------------------------
 
 #include "LuxPlayerState_Interact.h"
+#include "LuxProp.h"
 
 //----------------------------------------------
 
 class cLuxPlayer;
-
-class cLuxInteractData_Grab;
 
 //----------------------------------------------
 
@@ -69,6 +68,8 @@ public:
 	cLuxPlayerState_InteractGrab(cLuxPlayer *apPlayer);
 	virtual ~cLuxPlayerState_InteractGrab();
 
+	void BeginFlexGrab(int alHandle, const cVector3f& avHitPosition);
+	bool IsHoldingFlex() const { return mlFlexHandle != 0; }
 	void OnEnterState(eLuxPlayerState aPrevState);
 	void OnLeaveState(eLuxPlayerState aNewState);
 
@@ -93,7 +94,7 @@ public:
 
 	/////////////////////////////////
 	//Save data stuff
-	virtual bool IsSaved(){ return true; }
+	virtual bool IsSaved(){ return !IsHoldingFlex(); }
 	iLuxPlayerState_SaveData* CreateSaveData();
 
 	void SaveToSaveData(iLuxPlayerState_SaveData* apSaveData);
@@ -101,10 +102,15 @@ public:
 	void LoadFromSaveDataAfterEnter(cLuxMap *apMap, iLuxPlayerState_SaveData* apSaveData);
 
 protected:
+	cVector3f GetAngularAcceleration(const cMatrixf& bodyTransform, const cMatrixf& goal,
+		const cVector3f& angularVelocity, float afTimeStep);
 	void SaveBodyProperties(iPhysicsBody *apBody);
 	bool BodyIsAdded(iPhysicsBody *apBody);
 
 	cLuxInteractData_Grab *mpGrabData;
+	cLuxInteractData_Grab mFlexGrabData{};
+	int mlFlexHandle = 0;
+	cFlexRigidMotion mFlexMotion;
 
 	float mfMaxForce;
 	float mfMaxTorque;

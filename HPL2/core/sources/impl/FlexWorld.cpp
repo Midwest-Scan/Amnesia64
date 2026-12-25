@@ -12,6 +12,7 @@
 #include "physics/PhysicsBody.h"
 #include "physics/PhysicsWorld.h"
 #include "FlexRuntime.h"
+#include <cmath>
 #include <limits>
 #include <map>
 #include <unordered_map>
@@ -60,6 +61,8 @@ namespace flex {
 		float stiffness, invMass;
 		cVector3f center;
 		cMatrixf transform;
+		cMatrixf inertia = cMatrixf::Zero;
+		cVector3f linear, angular;
 		std::vector<cFloat3> rest;
 	};
 
@@ -191,11 +194,20 @@ namespace flex {
 			if(!Finite(rigid.center)) return 0;
 
 			rigid.rest.reserve(count);
+			// Equal-mass point samples. Compute the body-frame tensor once, including
+			// products of inertia for meshes whose axes are not principal axes.
+			rigid.inertia.m[3][3] = 1;
+			const float particleMass = mass / count;
 			for(const auto& v : samples)
 			{
 				const cVector3f local = v - rigid.center;
 				rigid.rest.push_back({local.x, local.y, local.z});
+				const float length2 = local.SqrLength();
+				for(int i = 0; i < 3; ++i)
+				for(int j = 0; j < 3; ++j)
+					rigid.inertia.m[i][j] += particleMass * ((i == j ? length2 : 0) - local.v[i]*local.v[j]);
 			}
+			for(float value : rigid.inertia.v) if(!std::isfinite(value)) return 0;
 
 			// Reserve compaction scratch before accepting a second rigid, so
 			// removing any body later never needs to allocate or stall for a map.
@@ -211,7 +223,9 @@ namespace flex {
 		bool ResetRigid(int handle, const cMatrixf& transform) override
 		{
 			auto it = mRigids.find(handle);
-			return it != mRigids.end() && PlaceRigid(it->second, transform);
+			if(it == mRigids.end() || !PlaceRigid(it->second, transform)) return false;
+			if(mlHeldRigid == handle) SetHeldRigid(0, nullptr);
+			return true;
 		}
 
 		bool GetRigidTransform(int handle, cMatrixf& transform) override
@@ -222,12 +236,69 @@ namespace flex {
 			return true;
 		}
 
+		bool GetRigidMotion(int handle, cFlexRigidMotion& motion) override
+		{
+			auto it = mRigids.find(handle);
+			if(it == mRigids.end()) return false;
+			const cRigid& rigid = it->second;
+			const cMatrixf rotation = rigid.transform.GetRotation();
+			motion.mfMass = static_cast<float>(rigid.rest.size()) / rigid.invMass;
+			motion.mtxTransform = rotation;
+			motion.mtxTransform.SetTranslation(cMath::MatrixMul(rigid.transform, rigid.center));
+			motion.mvLinearVelocity = rigid.linear;
+			motion.mvAngularVelocity = rigid.angular;
+			motion.mtxInertia = cMath::MatrixMul(cMath::MatrixMul(rotation, rigid.inertia), rotation.GetTranspose());
+			return true;
+		}
+
+		bool SetRigidVelocity(int handle, const cVector3f& linear, const cVector3f& angular) override
+		{
+			auto it = mRigids.find(handle);
+			if(it == mRigids.end() || !Finite(linear) || !Finite(angular)) return false;
+			cRigid& rigid = it->second;
+			const int count = static_cast<int>(rigid.rest.size());
+			if(!mVelocity.Reserve(*mpApi, count)) return false;
+			cFloat3* velocities = mVelocity.Map();
+			if(!velocities) return false;
+			// Each point follows v + omega x r. Leave positions and constraints
+			// to the solver so contact with geometry, fluid and other rigids persists.
+			for(int i = 0; i < count; ++i)
+			{
+				const auto& p = rigid.rest[i];
+				const auto r = cMath::MatrixMul3x3(rigid.transform, cVector3f(p.x, p.y, p.z));
+				const auto v = linear + cMath::Vector3Cross(angular, r);
+				if(!Finite(v))
+				{
+					mVelocity.Unmap();
+					return false;
+				}
+				velocities[i] = {v.x, v.y, v.z};
+			}
+			mVelocity.Unmap();
+			const NvFlexCopyDesc range = {0, rigid.first, count};
+			mpApi->SetVelocities(mpSolver, mVelocity.Get(), &range);
+			rigid.linear = linear;
+			rigid.angular = angular;
+			return true;
+		}
+
+		bool SetHeldRigid(int handle, iCharacterBody* player) override
+		{
+			if(handle ? (!player || mRigids.find(handle) == mRigids.end()) : player != nullptr) return false;
+			if(mlHeldRigid == handle && mpHolder == player) return true;
+			mlHeldRigid = handle;
+			mpHolder = player;
+			mbRigidsDirty = mbDirty = true;
+			return true;
+		}
+
 		bool HasRigids() const override { return !mRigids.empty(); }
 
 		void RemoveRigid(int handle) override
 		{
 			auto it = mRigids.find(handle);
 			if(it == mRigids.end()) return;
+			if(mlHeldRigid == handle) SetHeldRigid(0, nullptr);
 			const int first = MaxParticles - mlRigidParticles;
 			const int hole = it->second.first;
 			const int count = static_cast<int>(it->second.rest.size());
@@ -269,7 +340,7 @@ namespace flex {
 			const NvFlexCopyDesc range = {0, 0, mlPending};
 			if(mlPending) mpApi->GetParticles(mpSolver, mReadback.Get(), &range);
 			mpApi->Flush(mpApi->mpLibrary);
-			return !HasRigids() || ReadRigidPoses();
+			return !HasRigids() || ReadRigidPoses(dt);
 		}
 
 		const std::vector<cVector3f>& GetParticles() override
@@ -316,6 +387,7 @@ namespace flex {
 			}
 			if(!Spawn(rigid.first, positions, {})) return false;
 			rigid.transform = transform;
+			rigid.linear = rigid.angular = cVector3f(0);
 			mbRigidsDirty = true;
 			return true;
 		}
@@ -346,7 +418,10 @@ namespace flex {
 			{
 				const cRigid& rigid = entry.second;
 				// Different groups collide. Particles in one rigid never collide with each other.
-				const int phase = NvFlexMakePhase(++group, 0);
+				// The holder's mirrored character shape alone uses channel 1.
+				// Ordinary shapes and all other particles keep all channels.
+				const int channels = entry.first == mlHeldRigid ? eNvFlexPhaseShapeChannel0 : eNvFlexPhaseShapeChannelMask;
+				const int phase = NvFlexMakePhaseWithChannels(++group, 0, channels);
 				int index = rigid.first;
 				for(const auto& local : rigid.rest)
 				{
@@ -375,7 +450,7 @@ namespace flex {
 			return true;
 		}
 
-		bool ReadRigidPoses()
+		bool ReadRigidPoses(float dt)
 		{
 			const cFloat4* rotations = mRigidRotations.buffer.Map();
 			if(!rotations) return false;
@@ -400,6 +475,16 @@ namespace flex {
 				// including at the base of the object.
 				cMatrixf pose = cMatrixf::Identity;
 				q.ToRotationMatrix(pose);
+				// Use the two most recent solved poses, including contact response,
+				// without a second GPU readback of individual particle velocities.
+				const cVector3f center(t.x, t.y, t.z);
+				rigid.linear = (center - cMath::MatrixMul(rigid.transform, rigid.center)) / dt;
+				cQuaternion delta(cMath::MatrixMul(pose, rigid.transform.GetRotation().GetTranspose()));
+				if(delta.w < 0) delta = delta * -1.0f; // shortest world-space arc
+				const float sine = delta.v.Length();
+				const float scale = sine < 1e-6f ? 2.0f : 2.0f * std::atan2(sine, delta.w) / sine;
+				rigid.angular = delta.v * (scale / dt);
+				if(!Finite(rigid.linear) || !Finite(rigid.angular)) { valid = false; break; }
 				const cVector3f pivot = cVector3f(t.x, t.y, t.z) - cMath::MatrixMul3x3(pose, rigid.center);
 				if(!Finite(pivot)) { valid = false; break; }
 				pose.SetTranslation(pivot);
@@ -530,7 +615,9 @@ namespace flex {
 					mRotations.data.push_back(s.current.rotation);
 					mPreviousPositions.data.push_back(s.previous.position);
 					mPreviousRotations.data.push_back(s.previous.rotation);
-					mFlags.data.push_back(NvFlexMakeShapeFlags(s.type, entry.dynamic));
+					const int channels = mpHolder && pair.first->GetCharacterBody() == mpHolder
+						? eNvFlexPhaseShapeChannel1 : eNvFlexPhaseShapeChannelMask;
+					mFlags.data.push_back(NvFlexMakeShapeFlagsWithChannels(s.type, entry.dynamic, channels));
 				}
 			}
 			const int count = static_cast<int>(mGeometry.data.size());
@@ -559,6 +646,8 @@ namespace flex {
 		cBuffer<int> mPhases, mActive;
 
 		std::map<int, cRigid> mRigids;
+		int mlHeldRigid = 0;
+		iCharacterBody* mpHolder = nullptr;
 		int mlNextHandle = 1;
 		int mlRigidParticles = 0;
 		bool mbRigidsDirty = true;

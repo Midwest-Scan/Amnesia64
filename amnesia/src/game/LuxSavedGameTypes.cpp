@@ -25,6 +25,7 @@
 #include "LuxPlayerHands.h"
 #include "LuxHandObject.h"
 #include "LuxPlayerState.h"
+#include "LuxPlayerState_InteractGrab.h"
 #include "LuxInventory.h"
 #include "LuxMapHandler.h"
 #include "LuxMusicHandler.h"
@@ -1152,6 +1153,13 @@ void cLuxPlayer_SaveData::FromPlayer(cLuxPlayer *apPlayer)
 	//////////////////////
 	///Body
 	mCharBody.FromBody(apPlayer->mpCharBody);
+	// FleX placements save their pose independently. Reload with empty hands
+	// and discard temporary carry penalties in the snapshot only.
+	if(static_cast<cLuxPlayerState_InteractGrab*>(apPlayer->GetStateData(eLuxPlayerState_InteractGrab))->IsHoldingFlex())
+	{
+		mCharBody.mfMass = apPlayer->GetDefaultMass();
+		mfInteractionMoveSpeedMul = 1.0f;
+	}
 	
 	//////////////////////
 	///Camera
@@ -1200,6 +1208,10 @@ void cLuxPlayer_SaveData::ToPlayer(cLuxMap *apMap,cLuxPlayer *apPlayer)
 	///State
 	eLuxPlayerState playerState = (eLuxPlayerState)mlState;
 	iLuxPlayerState *pState = apPlayer->GetStateData(playerState);
+
+	// A saved Newton grab uses the same state enum. Force a fresh entry.
+	if(playerState == eLuxPlayerState_InteractGrab && static_cast<cLuxPlayerState_InteractGrab*>(pState)->IsHoldingFlex())
+		apPlayer->ChangeState(eLuxPlayerState_Normal);
 
 	if(mpStateData) pState->LoadFromSaveDataBeforeEnter(apMap, mpStateData);
 	apPlayer->ChangeState(playerState);

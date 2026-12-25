@@ -58,6 +58,7 @@ public:
 	virtual void OnDraw(cGuiSet *apGuiSet ,float afFrameTime);
 
 	virtual cGuiGfxElement* GetCrosshair();
+	bool HasFlexFocus() const { return mlFlexRigidInFocus > 0; }
 
 	bool OnDoAction(eLuxPlayerAction aAction,bool abPressed);
 
@@ -91,6 +92,13 @@ protected:
 	float mfFocusDistance;
 	cVector3f mvFocusPos;
 	bool mbCurrentEntityHasOutline;
+
+private:
+	void ClearFocus();
+	void UpdateFocus();
+
+	int mlFlexRigidInFocus;
+	float mfFlexGrabDistance;
 };
 
 //----------------------------------------------

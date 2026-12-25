@@ -7,6 +7,8 @@
 
 namespace hpl {
 
+	struct cFlexRigidMotion;
+	class iCharacterBody;
 	class iPhysicsBody;
 	class iPhysicsWorld;
 
@@ -23,6 +25,10 @@ namespace hpl {
 		virtual int AddRigid(const std::vector<cVector3f>& avLocalParticles, const cMatrixf& aTransform,
 							 float afMass, float afStiffness) = 0;
 		virtual bool GetRigidTransform(int alHandle, cMatrixf& aTransform) = 0;
+		// Motion uses the world-space center of mass, independent of the mesh pivot.
+		virtual bool GetRigidMotion(int alHandle, cFlexRigidMotion& aMotion) = 0;
+		virtual bool SetRigidVelocity(int alHandle, const cVector3f& avLinear, const cVector3f& avAngular) = 0;
+		virtual bool SetHeldRigid(int alHandle, iCharacterBody* apPlayer) = 0;
 		virtual bool ResetRigid(int alHandle, const cMatrixf& aTransform) = 0;
 		virtual void RemoveRigid(int alHandle) = 0;
 		virtual bool HasRigids() const = 0;

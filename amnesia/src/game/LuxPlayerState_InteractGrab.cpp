@@ -25,6 +25,7 @@
 #include "LuxMapHelper.h"
 #include "LuxProp.h"
 #include "LuxInputHandler.h"
+#include "LuxHintHandler.h"
 
 //-----------------------------------------------------------------------
 
@@ -57,6 +58,16 @@ cLuxPlayerState_InteractGrab::cLuxPlayerState_InteractGrab(cLuxPlayer *apPlayer)
 	mSpeedTorquePid.p = 40;
 	mSpeedTorquePid.i = 0;
 	mSpeedTorquePid.d = 0.4f;
+
+	// Use the wooden box's grab settings for opted-in FleX assets.
+	mFlexGrabData.mfGrabDepthInc = 0.15f;
+	mFlexGrabData.mfGrabMinDepth = 1.0f;
+	mFlexGrabData.mfGrabMaxDepth = 2.2f;
+	mFlexGrabData.mfGrabThrowImpulse = 10.0f;
+	mFlexGrabData.mfGrabMassMul = 0.1f;
+	mFlexGrabData.mfForceMul = 1.0f;
+	mFlexGrabData.mfTorqueMul = 1.0f;
+	mFlexGrabData.mbUseRotation = true;
 }
 
 //-----------------------------------------------------------------------
@@ -74,15 +85,50 @@ cLuxPlayerState_InteractGrab::~cLuxPlayerState_InteractGrab()
 
 //-----------------------------------------------------------------------
 
+static iPhysicsWorld* GetGrabWorld()
+{
+	cLuxMap* map = gpBase->mpMapHandler->GetCurrentMap();
+	return map ? map->GetPhysicsWorld() : nullptr;
+}
+
+void cLuxPlayerState_InteractGrab::BeginFlexGrab(int alHandle, const cVector3f& avHitPosition)
+{
+	iPhysicsWorld* world = GetGrabWorld();
+	if(!world || alHandle <= 0 || !world->GetFlexRigidMotion(alHandle, mFlexMotion) ||
+		!world->SetHeldFlexRigid(alHandle, mpPlayer->GetCharacterBody())) return;
+	if(!world->SetFlexRigidVelocity(alHandle, 0, 0))
+	{
+		world->SetHeldFlexRigid(0, nullptr);
+		return;
+	}
+
+	mlFlexHandle = alHandle;
+	mvCurrentFocusPos = avHitPosition;
+	mpPlayer->ChangeState(eLuxPlayerState_InteractGrab);
+	gpBase->mpHintHandler->Add("EntityGrab", kTranslate("Hints", "EntityGrab01"), 0);
+	gpBase->mpHintHandler->Add("EntityGrab", kTranslate("Hints", "EntityGrab02"), 0);
+}
+
+//-----------------------------------------------------------------------
+
 void cLuxPlayerState_InteractGrab::OnEnterState(eLuxPlayerState aPrevState)
 {
 	/////////////////////////////////
 	//Get the variables
-	SetupInteractVars();
+	if(mlFlexHandle)
+	{
+		mpCurrentProp = nullptr;
+		mpCurrentBody = nullptr;
+		mpGrabData = &mFlexGrabData;
+	}
+	else
+	{
+		SetupInteractVars();
+		mpGrabData = mpCurrentProp->GetGrabData();
+	}
 
 	cCamera *pCam = mpPlayer->GetCamera();
-
-	mpGrabData = mpCurrentProp->GetGrabData();
+	const cMatrixf& bodyTransform = mlFlexHandle ? mFlexMotion.mtxTransform : mpCurrentBody->GetLocalMatrix();
 
 	//////////////////////////////
 	//Reset variables
@@ -103,9 +149,9 @@ void cLuxPlayerState_InteractGrab::OnEnterState(eLuxPlayerState aPrevState)
 		cMatrixf mtxCamRot = cMath::MatrixRotate(vCamRotation, eEulerRotationOrder_XYZ);
 		cMatrixf mtxInvCamRot = cMath::MatrixInverse(mtxCamRot);
 
-		m_mtxBodyRotation = cMath::MatrixMul(mtxInvCamRot, mpCurrentBody->GetLocalMatrix().GetRotation());
+		m_mtxBodyRotation = cMath::MatrixMul(mtxInvCamRot, bodyTransform.GetRotation());
 		
-		mvLocalBodyOffset = mpCurrentBody->GetLocalPosition() - mvCurrentFocusPos;
+		mvLocalBodyOffset = bodyTransform.GetTranslation() - mvCurrentFocusPos;
 		mvLocalBodyOffset = cMath::MatrixMul( mtxInvCamRot, mvLocalBodyOffset);
 	}
 	
@@ -116,6 +162,7 @@ void cLuxPlayerState_InteractGrab::OnEnterState(eLuxPlayerState aPrevState)
 	else
 	{
 		mfDepth = cMath::Vector3Dist(mvCurrentFocusPos, pCam->GetPosition())-0.08f;
+		if(mlFlexHandle) mfDepth = cMath::Max(mfDepth, mpGrabData->mfGrabMinDepth);
 	}
 	
 
@@ -123,12 +170,14 @@ void cLuxPlayerState_InteractGrab::OnEnterState(eLuxPlayerState aPrevState)
 	//////////////////////////////
 	//Save properties of the current body and all bodies attached to it
 	mvBodyProperties.clear();
-	SaveBodyProperties(mpCurrentBody);
+	if(mpCurrentBody) SaveBodyProperties(mpCurrentBody);
 
 	//////////////////////////////
 	//Set up properties for all bodies and calculate total mass
-	mfMassSum = 0;
-	float fProperMassSum=0;
+	// FleX keeps its physical mass during the grab. Scale only the controller's
+	// force and torque limits to match a lightened Newton prop.
+	float fProperMassSum = mlFlexHandle ? mFlexMotion.mfMass : 0;
+	mfMassSum = fProperMassSum * mpGrabData->mfGrabMassMul;
 	for(size_t i=0; i<mvBodyProperties.size(); ++i)
 	{
 		iPhysicsBody *pBody = mvBodyProperties[i].mpBody;
@@ -147,7 +196,7 @@ void cLuxPlayerState_InteractGrab::OnEnterState(eLuxPlayerState aPrevState)
 
 	mpPlayer->GetCharacterBody()->SetMass(mpPlayer->GetDefaultMass() + fProperMassSum);
 
-	mpCurrentProp->SetDisableCollisionUntilOutSidePlayer(false);
+	if(mpCurrentProp) mpCurrentProp->SetDisableCollisionUntilOutSidePlayer(false);
 
 	if(fProperMassSum >= mfMinSlowPlayerMass)
 	{
@@ -165,7 +214,7 @@ void cLuxPlayerState_InteractGrab::OnEnterState(eLuxPlayerState aPrevState)
 
 	///////////////////////
 	//Calculate the max distance
-	mfMaxDistance = cMath::Vector3Dist(mpPlayer->GetCamera()->GetPosition(), mpCurrentBody->GetLocalPosition());
+	mfMaxDistance = cMath::Vector3Dist(pCam->GetPosition(), bodyTransform.GetTranslation());
 	mfMaxDistance = cMath::Max(mfMaxDistance, mpGrabData->mfGrabMaxDepth) * 1.1f + 0.2f;
 
 	///////////////////////
@@ -257,17 +306,21 @@ void cLuxPlayerState_InteractGrab::OnLeaveState(eLuxPlayerState aNewState)
 
 	}
 
-	//Do want player to collide with prop until outside of it.
-	mpCurrentProp->SetDisableCollisionUntilOutSidePlayer(true);
-
-	// Need to so pointer exists! (as this might be on leave!)
-	if(mpPlayer->GetCharacterBody())
+	if(mlFlexHandle)
 	{
-		mpPlayer->GetCharacterBody()->SetMass(mpPlayer->GetDefaultMass());
-		mpPlayer->SetInteractionMoveSpeedMul(1.0f);
+		if(iPhysicsWorld* world = GetGrabWorld()) world->SetHeldFlexRigid(0, nullptr);
+		mlFlexHandle = 0;
+	}
+	else
+	{
+		mpCurrentProp->SetDisableCollisionUntilOutSidePlayer(true);
+		ResetInteractVars();
 	}
 
-	ResetInteractVars();
+	// A map change destroys the character body before leaving this state.
+	if(mpPlayer->GetCharacterBody())
+		mpPlayer->GetCharacterBody()->SetMass(mpPlayer->GetDefaultMass());
+	mpPlayer->SetInteractionMoveSpeedMul(1.0f);
 }
 
 //-----------------------------------------------------------------------
@@ -281,15 +334,20 @@ void cLuxPlayerState_InteractGrab::PostUpdate(float afTimeStep)
 {
 	/////////////////////////////////////
 	// Init
-	cLuxMap *pMap = gpBase->mpMapHandler->GetCurrentMap();
-	iPhysicsWorld *pPhysicsWorld = pMap->GetWorld()->GetPhysicsWorld();
+	if(afTimeStep <= 0) return;
+	iPhysicsWorld* pPhysicsWorld = GetGrabWorld();
+	if(mlFlexHandle && (!pPhysicsWorld || !pPhysicsWorld->GetFlexRigidMotion(mlFlexHandle, mFlexMotion)))
+	{
+		mpPlayer->ChangeState(mPreviousState);
+		return;
+	}
 
 	cCamera *pCam = mpPlayer->GetCamera();
-	iCharacterBody *pPlayerBody = mpPlayer->GetCharacterBody();
+	const cMatrixf& bodyTransform = mlFlexHandle ? mFlexMotion.mtxTransform : mpCurrentBody->GetLocalMatrix();
 
 	/////////////////////////////////////
 	// Check if still in distance
-	float fDistance = cMath::Vector3Dist(pCam->GetPosition(), mpCurrentBody->GetLocalPosition());
+	float fDistance = cMath::Vector3Dist(pCam->GetPosition(), bodyTransform.GetTranslation());
 	if(fDistance > mfMaxDistance)
 	{
 		mpPlayer->ChangeState(mPreviousState);	
@@ -323,17 +381,48 @@ void cLuxPlayerState_InteractGrab::PostUpdate(float afTimeStep)
 	///////////////////////
 	//Force
 	cVector3f vWantedPos = mtxGoal.GetTranslation();
-	cVector3f vError = vWantedPos - mpCurrentBody->GetLocalPosition();
+	cVector3f vError = vWantedPos - bodyTransform.GetTranslation();
 
 	cVector3f vForce = mForcePid.Output(vError, afTimeStep) * mfMassSum;
 	
 	//Make sure force is not too large
-	vForce = cMath::Vector3MaxLength(vForce, mfMaxForce);
+	vForce = cMath::Vector3MaxLength(vForce, mfMaxForce) * mpGrabData->mfForceMul;
 
-	mpCurrentBody->AddForce(vForce * mpGrabData->mfForceMul);
+	if(mlFlexHandle)
+	{
+		// Integrate the PID accelerations for the next FleX step. Gravity is
+		// solver-wide, so compensate only the held body's velocity.
+		cVector3f linear = mFlexMotion.mvLinearVelocity +
+			(vForce / mfMassSum - pPhysicsWorld->GetGravity()) * afTimeStep;
+		// Bound the correction on sudden camera turns and when pushing into walls.
+		linear = cMath::Vector3MaxLength(linear, 1.5f * mfMaxLeaveLinearSpeed);
 
+		cVector3f angular = mFlexMotion.mvAngularVelocity;
+		if(mpGrabData->mbUseRotation)
+		{
+			cVector3f accel = GetAngularAcceleration(bodyTransform, mtxGoal, angular, afTimeStep);
+			float torque = cMath::MatrixMul3x3(mFlexMotion.mtxInertia, accel).Length() * mpGrabData->mfGrabMassMul;
+			if(torque > mfMaxTorque) accel = accel * (mfMaxTorque / torque);
+			angular += accel * (afTimeStep * mpGrabData->mfTorqueMul);
+			angular = cMath::Vector3MaxLength(angular, mfMaxAngularSpeed);
+		}
+		if(!pPhysicsWorld->SetFlexRigidVelocity(mlFlexHandle, linear, angular))
+			mpPlayer->ChangeState(mPreviousState);
+		return;
+	}
 
-	if(mpGrabData->mbUseRotation==false) return;
+	mpCurrentBody->AddForce(vForce);
+	if(!mpGrabData->mbUseRotation) return;
+	const cVector3f accel = GetAngularAcceleration(bodyTransform, mtxGoal, mpCurrentBody->GetAngularVelocity(), afTimeStep);
+	const cVector3f torque = cMath::MatrixMul(mpCurrentBody->GetInertiaMatrix(), accel);
+	mpCurrentBody->AddTorque(cMath::Vector3MaxLength(torque, mfMaxTorque) * mpGrabData->mfTorqueMul);
+}
+
+//-----------------------------------------------------------------------
+
+cVector3f cLuxPlayerState_InteractGrab::GetAngularAcceleration(const cMatrixf& bodyTransform,
+	const cMatrixf& mtxGoal, const cVector3f& angularVelocity, float afTimeStep)
+{
 	/////////////////////////
 	// Get the wanted speed
 	cVector3f vWantedRotSpeed=0;
@@ -343,7 +432,7 @@ void cLuxPlayerState_InteractGrab::PostUpdate(float afTimeStep)
 	cVector3f vWantedUp = mtxGoalInv.GetUp();
 	cVector3f vWantedRight = mtxGoalInv.GetRight();
 
-	cMatrixf mtxBodyInv = cMath::MatrixInverse(mpCurrentBody->GetLocalMatrix());
+	cMatrixf mtxBodyInv = cMath::MatrixInverse(bodyTransform);
 	cVector3f vUp = mtxBodyInv.GetUp();
 	cVector3f vRight = mtxBodyInv.GetRight();
 
@@ -366,17 +455,7 @@ void cLuxPlayerState_InteractGrab::PostUpdate(float afTimeStep)
 		vWantedRotSpeed = (vWantedRotSpeed / fSpeed) * 6.0f;
 	}
 	
-	/////////////////////////
-	// Set speed by torque
-	cVector3f vRotError = vWantedRotSpeed - mpCurrentBody->GetAngularVelocity();
-		
-	cVector3f vTorque =  mSpeedTorquePid.Output(vRotError,afTimeStep);
-	vTorque = cMath::MatrixMul(mpCurrentBody->GetInertiaMatrix(), vTorque);
-
-	//Make sure force is not too large
-	vTorque = cMath::Vector3MaxLength(vTorque, mfMaxTorque);
-	
-	mpCurrentBody->AddTorque(vTorque * mpGrabData->mfTorqueMul);
+	return mSpeedTorquePid.Output(vWantedRotSpeed - angularVelocity, afTimeStep);
 }
 
 //-----------------------------------------------------------------------
@@ -392,6 +471,14 @@ bool cLuxPlayerState_InteractGrab::OnDoAction(eLuxPlayerAction aAction,bool abPr
 		{
 			///////////////////////
 			//Limit the body speed
+			if(mlFlexHandle)
+			{
+				iPhysicsWorld* world = GetGrabWorld();
+				if(world && world->GetFlexRigidMotion(mlFlexHandle, mFlexMotion))
+					world->SetFlexRigidVelocity(mlFlexHandle,
+						cMath::Vector3MaxLength(mFlexMotion.mvLinearVelocity, mfMaxLeaveLinearSpeed),
+						cMath::Vector3MaxLength(mFlexMotion.mvAngularVelocity, mfMaxLeaveAngularSpeed));
+			}
 			for(size_t i=0; i<mvBodyProperties.size(); ++i)
 			{
 				iPhysicsBody *pBody = mvBodyProperties[i].mpBody;
@@ -419,24 +506,18 @@ bool cLuxPlayerState_InteractGrab::OnDoAction(eLuxPlayerAction aAction,bool abPr
 		// Pressed
 		if(abPressed)
 		{
-			/////////////////////////////////////
-			// Set the body position as right in front of camera
-			cCamera *pCam = mpPlayer->GetCamera();
-			cVector3f vCamRotation( pCam->GetPitch(), pCam->GetYaw(), pCam->GetRoll());
-			cMatrixf mtxCamTransform = cMath::MatrixRotate(vCamRotation, eEulerRotationOrder_XYZ);
-			mtxCamTransform.SetTranslation(pCam->GetPosition());
-
-			/*cVector3f vBasePos = cVector3f(0,0,-mfDepth);
-			m_mtxFinalTransform = cMath::MatrixMul(cMath::MatrixTranslate(vBasePos), m_mtxBodyRotation);
-			m_mtxFinalTransform = cMath::MatrixMul(mtxCamTransform,m_mtxFinalTransform);
-
-			mpCurrentBody->SetMatrix(m_mtxFinalTransform);*/
-
-			/////////////////////////////////////
-			// Add the impulse and reset speed
-			mpCurrentBody->SetLinearVelocity(0);
-			mpCurrentBody->SetAngularVelocity(0);
-			mpCurrentBody->AddImpulse(pCam->GetForward() * mpGrabData->mfGrabThrowImpulse);
+			const cVector3f impulse = mpPlayer->GetCamera()->GetForward() * mpGrabData->mfGrabThrowImpulse;
+			if(mlFlexHandle)
+			{
+				// NewtonBodyAddImpulse takes a change in velocity at the center of mass.
+				if(iPhysicsWorld* world = GetGrabWorld()) world->SetFlexRigidVelocity(mlFlexHandle, impulse, 0);
+			}
+			else
+			{
+				mpCurrentBody->SetLinearVelocity(0);
+				mpCurrentBody->SetAngularVelocity(0);
+				mpCurrentBody->AddImpulse(impulse);
+			}
 
 			mpPlayer->ChangeState(mPreviousState);
 
@@ -532,7 +613,7 @@ bool cLuxPlayerState_InteractGrab::AllowBuoyancy(iPhysicsBody *apBody)
 {
 	iLuxEntity *pBodyEntity = static_cast<iLuxEntity*>(apBody->GetUserData());
 
-	if(pBodyEntity == (iLuxEntity*)mpCurrentProp) return false;
+	if(mpCurrentProp && pBodyEntity == (iLuxEntity*)mpCurrentProp) return false;
 
 	return true;
 }
@@ -541,6 +622,7 @@ bool cLuxPlayerState_InteractGrab::AllowBuoyancy(iPhysicsBody *apBody)
 
 float cLuxPlayerState_InteractGrab::DrawDebug(cGuiSet *apSet,iFontData *apFont, float afStartY)
 {
+	if(!mpCurrentBody) return afStartY;
 	cVector3f vCurrentRot = cMath::MatrixToEulerAngles(mpCurrentBody->GetLocalMatrix().GetRotation(), eEulerRotationOrder_XYZ);
 	cVector3f vWantedRot = cMath::MatrixToEulerAngles(m_mtxBodyRotation, eEulerRotationOrder_XYZ);
 	cVector3f vRotError(	cMath::GetAngleDistanceRad(vCurrentRot.x, vWantedRot.x),

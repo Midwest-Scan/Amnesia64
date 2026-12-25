@@ -62,6 +62,7 @@ void iLuxPlayerState_Interact::OnDestroyEntity(iLuxEntity *apEntity)
 
 void iLuxPlayerState_Interact::OnAttachBodyToStickyArea(iPhysicsBody *apBody)
 {
+	if(!mpCurrentProp) return;
 	bool bBodyInProp = false;
 	for(int i=0; i<mpCurrentProp->GetBodyNum(); ++i)
 	{

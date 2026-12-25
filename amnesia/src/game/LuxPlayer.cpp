@@ -215,6 +215,10 @@ void cLuxPlayer::LoadFonts()
 
 void cLuxPlayer::Reset()
 {
+	// Reset normally bypasses OnLeaveState. A FleX handle belongs to one world.
+	auto* grab = static_cast<cLuxPlayerState_InteractGrab*>(mvStates[eLuxPlayerState_InteractGrab]);
+	if(grab->IsHoldingFlex()) grab->OnLeaveState(eLuxPlayerState_Normal);
+
 	////////////////////////
 	// Reset variables
 	mbActive = true;
@@ -1105,6 +1109,10 @@ bool cLuxPlayer::CanDrawCrossHair()
 	if(mbScriptShowFocusIconAndCrossHair==false) return false;
 	if(mbShowCrossHair==false && mState != eLuxPlayerState_UseItem)
 	{
+		if((mState == eLuxPlayerState_Normal || mState == eLuxPlayerState_HandObject) &&
+			static_cast<iLuxPlayerState_DefaultBase*>(mvStates[mState])->HasFlexFocus())
+			return true;
+
 		if(mpEntityInFocus)
 		{
 			if(mpEntityInFocus->CanInteract(mpBodyInFocus) && mfCurrentFocusDistance <= mpEntityInFocus->GetMaxFocusDistance()) 

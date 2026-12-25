@@ -54,6 +54,16 @@ namespace hpl {
 
 	class cWorld;
 	class cBoundingVolume;
+
+	// World-space center of mass and orientation. Mesh pivots and instance
+	// scale are kept out of the motion used by interaction controllers.
+	struct cFlexRigidMotion
+	{
+		float mfMass;
+		cMatrixf mtxTransform;
+		cMatrixf mtxInertia;
+		cVector3f mvLinearVelocity, mvAngularVelocity;
+	};
 	
 	typedef std::list<iCollideShape*> tCollideShapeList;
 	typedef tCollideShapeList::iterator tCollideShapeListIt;
@@ -110,8 +120,15 @@ namespace hpl {
 		void ClearFlexParticles();
 		const std::vector<cVector3f>& GetFlexParticles() const;
 		cMeshEntity* CreateFlexRigid(const tString& asName, cMesh* apMesh, const cMatrixf& aTransform,
-			const cVector3f& avScale, float afMass, float afStiffness, float afExpansion, tString& asError);
+			const cVector3f& avScale, float afMass, float afStiffness, float afExpansion, tString& asError,
+			bool abGrabbable = false);
 		void DetachFlexRigid(cMeshEntity* apEntity);
+		// Clip a unit ray to the nearest mesh. Positive handles are grabbable,
+		// zero means a miss, and -1 is an occluding, non-grabbable mesh.
+		int PickFlexRigid(const cVector3f& avOrigin, const cVector3f& avDirection, float& afDistance) const;
+		bool GetFlexRigidMotion(int alHandle, cFlexRigidMotion& aMotion) const;
+		bool SetFlexRigidVelocity(int alHandle, const cVector3f& avLinear, const cVector3f& avAngular);
+		bool SetHeldFlexRigid(int alHandle, iCharacterBody* apPlayer);
 		std::map<int, cMatrixf> GetFlexRigidTransforms() const;
 		void RestoreFlexRigidTransforms(const std::map<int, cMatrixf>& aTransforms);
 

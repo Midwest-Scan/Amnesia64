@@ -7,6 +7,7 @@
 #include "resources/XmlDocument.h"
 #include "FlexMeshTests.h"
 #include "math/Math.h"
+#include "physics/CharacterBody.h"
 #include "physics/PhysicsBody.h"
 #include "resources/BinaryBuffer.h"
 #include "system/LowLevelSystem.h"
@@ -95,8 +96,14 @@ namespace
 			Check(!asset.Parse(&root, error), "Bad mass accepted");
 		}
 		body->SetAttribute("Mass", "12");
-		Check(asset.Parse(&root, error) && asset.mfStiffness == 1 && asset.mfExpansion == 0,
+		Check(asset.Parse(&root, error) && asset.mfStiffness == 1 && asset.mfExpansion == 0 && !asset.mbGrabbable,
 			"Unexpected defaults");
+		body->SetAttribute("Grabbable", "true");
+		Check(asset.Parse(&root, error) && asset.mbGrabbable, "Grab opt-in ignored");
+		body->SetAttribute("Grabbable", "sometimes");
+		Check(!asset.Parse(&root, error), "Invalid Grabbable accepted");
+		body->SetAttribute("Grabbable", "false");
+		Check(asset.Parse(&root, error) && !asset.mbGrabbable, "Grab opt-out ignored");
 		body->SetAttribute("Stiffness", "1.1");
 		Check(!asset.Parse(&root, error), "Excess stiffness accepted");
 		body->SetAttribute("Stiffness", "0.9");
@@ -133,6 +140,28 @@ namespace
 			while(ticks--) Check(solver->Update(world, 1.0f/60), "Rigid update failed");
 		};
 		cMatrixf pose;
+		// The pivot is offset from the center of mass and the second box is rotated.
+		cFlexRigidMotion motion;
+		const cVector3f center = cMath::MatrixMul(b, cVector3f(4*s, 2*s, 1.5f*s));
+		Check(solver->GetRigidMotion(second, motion) && std::abs(motion.mfMass - 12) < 0.001f &&
+			cMath::Vector3Dist(motion.mtxTransform.GetTranslation(), center) < 0.001f &&
+			std::abs(motion.mtxInertia.m[1][1] - 98*s*s) < 0.001f, "Invalid grab mass, center or inertia");
+		const cVector3f spin(1, -2, 0.5f);
+		Check(solver->SetRigidVelocity(second, cVector3f(-10, 0, 0), spin), "Could not throw rigid");
+		// Check spin on the first solved pose. Shape matching damps rotation
+		// about the long axis of this non-cubic particle cloud during flight.
+		step(1);
+		Check(solver->GetRigidMotion(second, motion) && cMath::Vector3Dist(motion.mvAngularVelocity, spin) < 0.3f,
+			"Incorrect world-space spin after the first step");
+		step(3);
+		Check(solver->GetRigidMotion(second, motion) &&
+			std::abs(motion.mtxTransform.GetTranslation().x - (center.x - 10.0f*4/60)) < 0.02f &&
+			motion.mvLinearVelocity.y < -0.3f, "Thrown rigid lost its speed or gravity");
+		Check(solver->GetRigidMotion(first, motion) && std::abs(motion.mvLinearVelocity.x) < 0.01f,
+			"Throw affected another rigid");
+		Check(solver->ResetRigid(second, b) && solver->GetRigidMotion(second, motion) &&
+			motion.mvLinearVelocity.SqrLength() == 0 && motion.mvAngularVelocity.SqrLength() == 0,
+			"Restoring a thrown rigid kept stale motion");
 		step(12);
 		Check(solver->GetParticles().empty(), "Rigid samples escaped into fluid renderer");
 		Check(solver->GetRigidTransform(second, pose), "Missing second rigid");
@@ -143,6 +172,8 @@ namespace
 		Check(y < 2.9f && y > 2.6f, "Gravity did not affect the rigid");
 		solver->RemoveRigid(first);
 		Check(!solver->GetRigidTransform(first, pose), "Removed handle is still valid");
+		Check(!solver->GetRigidMotion(first, motion) && !solver->SetRigidVelocity(first, 0, 0),
+			"Removed handle accepted a grab command");
 		Check(solver->Emit(0, 0, 1), "Could not emit alongside rigids");
 		step(1);
 		solver->ClearFluid();
@@ -172,6 +203,26 @@ namespace
 		step(60);
 		Check(solver->GetRigidTransform(upper, pose) && std::abs(pose.GetTranslation().y - (1 + 4*s)) < 0.04f,
 			"Upper rigid did not settle on the lower rigid");
+
+		// Drop two boxes onto a wide character collider. Only the held one
+		// should pass through it, and both must still collide with the floor.
+		auto* holder = world.CreateCharacterBody("Holder", cVector3f(2, 1, 2));
+		holder->SetPosition(cVector3f(0, 2, 0));
+		const auto left = cMath::MatrixTranslate(cVector3f(-0.65f, 3, -0.1f));
+		const auto right = cMath::MatrixTranslate(cVector3f(0.13f, 3, -0.1f));
+		Check(solver->ResetRigid(lower, left) && solver->ResetRigid(upper, right) &&
+			solver->SetHeldRigid(lower, holder), "Could not begin grab");
+		step(75);
+		Check(solver->GetRigidTransform(lower, pose) && std::abs(pose.GetTranslation().y - 1) < 0.05f,
+			"Held rigid hit holder or missed floor");
+		Check(solver->GetRigidTransform(upper, pose) && std::abs(pose.GetTranslation().y - 2.5f) < 0.05f,
+			"Filtering holder affected another rigid");
+		Check(solver->SetHeldRigid(0, nullptr) && solver->ResetRigid(lower, left), "Could not release grab");
+		step(75);
+		Check(solver->GetRigidTransform(lower, pose) && std::abs(pose.GetTranslation().y - 2.5f) < 0.05f,
+			"Release did not restore holder collisions");
+		solver->ForgetBody(holder->GetCurrentBody());
+		world.DestroyCharacterBody(holder);
 	}
 
 	void Run()
