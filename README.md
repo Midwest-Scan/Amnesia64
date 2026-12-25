@@ -115,6 +115,7 @@ optional. A missing or invalid value falls back to its own default.
 ```xml
 <FleX MaxParticles="16000" StaticFriction="0.4" DynamicFriction="0.4"
       SurfaceRendering="true" ScreenSpaceReflections="true" Caustics="true"
+      GGX="true" SurfaceRoughness="0.18"
       Smoothing="1.0" AnisotropyScale="1.25" />
 ```
 
@@ -142,6 +143,8 @@ embedded in the executable. These settings only affect how the fluid looks.
 | `SurfaceRendering` | Set to `false` to view the raw particles as blue spheres and skip the surface passes and extra solver outputs. |
 | `ScreenSpaceReflections` | Set to `false` to skip reflection tracing while keeping refraction, absorption and highlights. |
 | `Caustics` | Set to `false` to skip spotlight caustics. This works independently of reflections. |
+| `GGX` | Enables Cook–Torrance highlights and exact air–water Fresnel reflectance. Set to `false` to restore the previous Phong highlights and reflection curve. |
+| `SurfaceRoughness` | GGX roughness from `0` to `1`, default `0.18`. Larger values broaden the point light and sky highlights. Values below `0.1` use the same sharpest highlight for numerical stability. |
 | `Smoothing` | FleX position smoothing from `0` to `1`. Zero uses the original particle centers. The screen-space depth filter still runs. |
 | `AnisotropyScale` | Nonnegative FleX scale for the three particle axes. Zero uses spherical samples. The renderer limits extreme shapes to keep the surface stable. |
 
@@ -151,6 +154,11 @@ and reconstructs normals for refraction and reflection. Reflections fade into
 an approximate environment when a ray leaves the screen or misses visible
 geometry. Transparent objects and off-screen geometry cannot appear in these
 reflections. The surface represents the front layer of the fluid.
+
+With GGX enabled, reflection and refraction use a water refractive index of
+1.333. At normal incidence the surface reflects about 2% of the light.
+Reflectance increases toward grazing angles. Roughness changes the highlights
+while screen-space reflections still trace a single sharp ray.
 
 Caustics use one visible spotlight overlapping the liquid, favoring brighter,
 closer lights. Point and box lights still illuminate the room normally.

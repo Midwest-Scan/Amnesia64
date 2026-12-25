@@ -219,6 +219,7 @@ namespace hpl {
 		if(settings.mlMaxParticles < 1 || settings.mlMaxParticles > cFlexSettings::ParticleLimit ||
 			!std::isfinite(settings.mfStaticFriction) || settings.mfStaticFriction < 0 ||
 			!std::isfinite(settings.mfDynamicFriction) || settings.mfDynamicFriction < 0 ||
+			!(settings.mfSurfaceRoughness >= 0 && settings.mfSurfaceRoughness <= 1) ||
 			!(settings.mfSmoothing >= 0 && settings.mfSmoothing <= 1) ||
 			!std::isfinite(settings.mfAnisotropyScale) || settings.mfAnisotropyScale < 0) return false;
 		if((mpFlex || mpFlexBindings) && settings.mlMaxParticles != mFlexSettings.mlMaxParticles)

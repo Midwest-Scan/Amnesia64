@@ -31,7 +31,7 @@ private:
 		iFrameBuffer* apScene, const cVector2f& avOrigin);
 	void FilterDepth(cRendererCallbackFunctions* apFunctions, iFrameBuffer** apBuffers,
 		iTexture** apTextures, const cVector2f& avPixel, bool abLight);
-	void DrawSurface(cRendererCallbackFunctions* apFunctions, bool abReflections, cLightSpot* apLight, float afZoom);
+	void DrawSurface(cRendererCallbackFunctions* apFunctions, const cFlexSettings& aSettings, cLightSpot* apLight, float afZoom);
 	bool PrepareBuffer(int alCount, bool abAxes);
 
 	iLowLevelGraphics* mpGfx;

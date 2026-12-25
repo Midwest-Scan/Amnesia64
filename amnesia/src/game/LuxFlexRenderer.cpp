@@ -412,7 +412,7 @@ void cLuxFlexRenderer::Draw(cRendererCallbackFunctions* f, iPhysicsWorld* world)
 	const bool restoreStencil = f->SetStencilActive(false);
 	const bool restoreScissor = f->SetScissorActive(false);
 
-	if(surface) DrawSurface(f,settings.mbScreenSpaceReflections,spot,zoom);
+	if(surface) DrawSurface(f,settings,spot,zoom);
 	else
 	{
 		iGpuProgram* program = mSpheres.mpProgram;
@@ -610,7 +610,7 @@ void cLuxFlexRenderer::DrawCaustics(cRendererCallbackFunctions* f, cLightSpot* s
 	f->SetDepthWrite(true);
 }
 
-void cLuxFlexRenderer::DrawSurface(cRendererCallbackFunctions* f, bool reflections, cLightSpot* spot, float zoom)
+void cLuxFlexRenderer::DrawSurface(cRendererCallbackFunctions* f, const cFlexSettings& settings, cLightSpot* spot, float zoom)
 {
 	iFrameBuffer* scene = mpGfx->GetCurrentFrameBuffer();
 	const cVector2l size = mpTargets->mvSize;
@@ -669,7 +669,9 @@ void cLuxFlexRenderer::DrawSurface(cRendererCallbackFunctions* f, bool reflectio
 	f->SetProgram(program);
 	program->SetVec2f(program->GetVariableId("pixel"),pixel);
 	program->SetVec2f(program->GetVariableId("viewportOrigin"),origin);
-	program->SetInt(program->GetVariableId("reflections"),reflections ? 1 : 0);
+	program->SetInt(program->GetVariableId("reflections"),settings.mbScreenSpaceReflections ? 1 : 0);
+	program->SetInt(program->GetVariableId("useGGX"),settings.mbGGX ? 1 : 0);
+	program->SetFloat(program->GetVariableId("surfaceRoughness"),settings.mfSurfaceRoughness);
 	SetFluidLight(f,program);
 	f->DrawQuad(cVector3f(-1,-1,0),cVector2f(2,2));
 }

@@ -40,6 +40,8 @@ namespace hpl {
 		bool mbSurfaceRendering = true;
 		bool mbScreenSpaceReflections = true;
 		bool mbCaustics = true;
+		bool mbGGX = true;
+		float mfSurfaceRoughness = 0.18f;
 		// These solver outputs only affect rendering. Zero disables each independently.
 		float mfSmoothing = 1.0f;
 		float mfAnisotropyScale = 1.25f;

@@ -1211,6 +1211,8 @@ bool cLuxBase::InitEngine()
 	ReadFlexSetting(mpGameCfg, "SurfaceRendering", flex.mbSurfaceRendering);
 	ReadFlexSetting(mpGameCfg, "ScreenSpaceReflections", flex.mbScreenSpaceReflections);
 	ReadFlexSetting(mpGameCfg, "Caustics", flex.mbCaustics);
+	ReadFlexSetting(mpGameCfg, "GGX", flex.mbGGX);
+	ReadFlexSetting(mpGameCfg, "SurfaceRoughness", flex.mfSurfaceRoughness, 0.0f, 1.0f);
 	ReadFlexSetting(mpGameCfg, "Smoothing", flex.mfSmoothing, 0.0f, 1.0f);
 	ReadFlexSetting(mpGameCfg, "AnisotropyScale", flex.mfAnisotropyScale);
 	mpEngine->GetPhysics()->SetFlexSettings(flex);

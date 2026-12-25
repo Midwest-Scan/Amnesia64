@@ -198,7 +198,8 @@ void main()
 static const char* CompositeFS = R"glsl(#version 120
 uniform sampler2D scene, opaqueDepth, surface, thickness;
 uniform vec2 pixel, viewportOrigin;
-uniform bool reflections;
+uniform bool reflections, useGGX;
+uniform float surfaceRoughness;
 uniform vec4 lightPosition, lightColor;
 uniform vec3 roomCenter, roomHalfSize, roomLight;
 
@@ -343,6 +344,43 @@ float opticalDepth(vec2 uv, float invZ)
 	return sum / 81.0;
 }
 
+// Unpolarized dielectric Fresnel for light crossing from air into water.
+// The same index ratio drives Snell refraction and both reflection terms.
+const float waterEta = 1.0 / 1.333;
+
+float waterFresnel(float cosine)
+{
+	float c = clamp(cosine,0.0,1.0);
+	float t = sqrt(1.0 - waterEta * waterEta * (1.0 - c*c));
+	float rs = (waterEta*c - t) / (waterEta*c + t);
+	float rp = (c - waterEta*t) / (c + waterEta*t);
+	return 0.5 * (rs*rs + rp*rp);
+}
+
+// Cook-Torrance BRDF multiplied by the incident cosine. V and L both
+// point away from the surface and are expressed in the same space as N.
+float waterSpecular(vec3 N, vec3 V, vec3 L)
+{
+	float NoL = dot(N,L);
+	float NoV = dot(N,V);
+	if(NoL <= 0.0 || NoV <= 0.0) return 0.0;
+
+	vec3 H = V + L;
+	H *= inversesqrt(max(dot(H,H),1e-10));
+	float NoH = clamp(dot(N,H),0.0,1.0);
+	// Square perceptual roughness and keep a finite lobe at zero.
+	float alpha = max(surfaceRoughness * surfaceRoughness,0.01);
+	float a2 = alpha * alpha;
+	float d = (1.0 - NoH*NoH) + a2 * NoH*NoH;
+	float distribution = a2 / (3.14159265 * d*d);
+
+	// Height-correlated Smith visibility, including the 1/(4 NoL NoV) factor.
+	float v = NoL * sqrt(a2 + (1.0-a2) * NoV*NoV);
+	float l = NoV * sqrt(a2 + (1.0-a2) * NoL*NoL);
+	float visibility = 0.5 / max(v+l,1e-6);
+	return NoL * distribution * visibility * waterFresnel(dot(V,H));
+}
+
 void main()
 {
 	vec2 uv = (gl_FragCoord.xy - viewportOrigin) * pixel;
@@ -362,11 +400,12 @@ void main()
 	vec3 ray = reflect(view,normal);
 	vec3 worldRay = ray * mat3(gl_ModelViewMatrix);
 	vec3 worldNormal = normal * mat3(gl_ModelViewMatrix);
-	float fresnel = 0.09 + 0.91 * pow(1.0 - clamp(dot(normal,-view),0.0,1.0),3.4);
+	float NoV = clamp(dot(normal,-view),0.0,1.0);
+	float fresnel = useGGX ? waterFresnel(NoV) : 0.09 + 0.91 * pow(1.0 - NoV,3.4);
 
 	// Refract through the estimated thickness, rejecting foreground objects.
 	float t = opticalDepth(uv,invZ);
-	vec3 bent = p + min(0.73 * t,0.8) * refract(view,normal,0.75);
+	vec3 bent = p + min(0.73 * t,0.8) * refract(view,normal,useGGX ? waterEta : 0.75);
 	vec2 through = bent.z < 0.0 ? project(bent) : uv;
 
 	// Ease the displacement toward each edge independently. Keep the
@@ -403,15 +442,20 @@ void main()
 	if(reflections && confidence > 0.0) reflection = traceReflection(p + normal * 0.018,ray);
 	color = mix(color,mix(environment,reflection.rgb,reflection.a * confidence),fresnel);
 
-	float sky = clamp(dot(worldRay,normalize(vec3(-0.34,1.0,0.28))),0.0,1.0);
+	vec3 skyLight = normalize(vec3(-0.34,1.0,0.28));
+	float sky = clamp(dot(worldRay,skyLight),0.0,1.0);
+	float skyHighlight = useGGX ? waterSpecular(normal,-view,mat3(gl_ModelViewMatrix)*skyLight)
+	                            : pow(sky,115.0) + 0.28 * pow(sky,24.0);
 	color += ambient * (vec3(0.020,0.042,0.049) * max(0.0,worldNormal.y) +
-		vec3(0.56,0.53,0.48) * confidence * (pow(sky,115.0) + 0.28 * pow(sky,24.0)));
+		vec3(0.56,0.53,0.48) * confidence * skyHighlight);
 	if(lightPosition.w > 0.0)
 	{
 		vec3 light = lightPosition.xyz - p;
 		float dist = max(length(light),0.001);
 		float falloff = max(0.0,1.0 - dist / lightPosition.w);
-		float highlight = pow(clamp(dot(ray,light / dist),0.0,1.0),96.0);
+		vec3 L = light / dist;
+		float highlight = useGGX ? waterSpecular(normal,-view,L)
+		                         : pow(clamp(dot(ray,L),0.0,1.0),96.0);
 		color += lightColor.rgb * lightColor.a * highlight * falloff * falloff * confidence;
 	}
 

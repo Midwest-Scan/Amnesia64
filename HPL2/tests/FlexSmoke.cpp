@@ -174,9 +174,13 @@ namespace
 		const auto defaults = world.GetFlexSettings();
 		Check(defaults.mbSurfaceRendering && defaults.mbScreenSpaceReflections && defaults.mbCaustics &&
 			defaults.mfSmoothing > 0 && defaults.mfAnisotropyScale > 0, "Surface outputs disabled by default");
+		Check(defaults.mbGGX && defaults.mfSurfaceRoughness == 0.18f, "Unexpected water shading defaults");
 		for(float invalid : {-1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
 		{
 			auto settings = defaults;
+			settings.mfSurfaceRoughness = invalid;
+			Check(!world.SetFlexSettings(settings), "Invalid surface roughness accepted");
+			settings = defaults;
 			settings.mfSmoothing = invalid;
 			Check(!world.SetFlexSettings(settings), "Invalid smoothing accepted");
 			settings = defaults;
@@ -186,6 +190,9 @@ namespace
 		auto settings = defaults;
 		settings.mfSmoothing = 1.1f;
 		Check(!world.SetFlexSettings(settings), "Excess smoothing accepted");
+		settings = defaults;
+		settings.mfSurfaceRoughness = 1.1f;
+		Check(!world.SetFlexSettings(settings), "Excess surface roughness accepted");
 		Check(world.GetFlexSurfaceParticles().empty(), "Surface before emission");
 		Check(world.EmitFlexFluid(cVector3f(0, 4, 0), 0, 10), "Could not emit surface test block");
 		CheckSurfaceSamples(world.GetFlexSurfaceParticles(), world.GetFlexParticles(), false, false);
@@ -207,11 +214,16 @@ namespace
 		for(int mask = 0; mask < 4; ++mask)
 		{
 			settings.mbCaustics = (mask & 1) != 0;
+			settings.mbGGX = (mask & 2) != 0;
+			settings.mfSurfaceRoughness = (mask & 1) ? 1.0f : 0.0f;
 			settings.mfSmoothing = (mask & 1) ? 0.75f : 0;
 			settings.mfAnisotropyScale = (mask & 2) ? defaults.mfAnisotropyScale : 0;
 			Check(world.SetFlexSettings(settings), "Could not change fluid render outputs");
 			Check(world.GetFlexSettings().mbCaustics == settings.mbCaustics &&
 				!world.GetFlexSettings().mbScreenSpaceReflections, "Caustics and SSR settings must be independent");
+			Check(world.GetFlexSettings().mbGGX == settings.mbGGX &&
+				world.GetFlexSettings().mfSurfaceRoughness == settings.mfSurfaceRoughness,
+				"Water shading settings did not reach the live world");
 			Step(world, 1, 1001);
 			CheckSurfaceSamples(world.GetFlexSurfaceParticles(), world.GetFlexParticles(),
 				settings.mfSmoothing > 0, settings.mfAnisotropyScale > 0);
