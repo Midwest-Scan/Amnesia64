@@ -21,9 +21,13 @@ float sampleZ(vec2 uv)
 
 float distanceToScene(vec3 point)
 {
-	if(point.z >= -0.01) return -1e5;
+	// A step can cross a visible receiver just before leaving the view.
+	// Treat an exit as the far end of the search interval. The final
+	// depth tolerance still rejects any point that remains outside.
+	const float outsideView = 1e5;
+	if(point.z >= -0.01) return outsideView;
 	vec2 uv = 0.5 - 0.5 * point.xy * vec2(camera[0][0],camera[1][1]) / point.z;
-	if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0)))) return -1e5;
+	if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0)))) return outsideView;
 	float depth = texture2D(opaqueDepth,uv).r;
 	return -point.z - camera[3][2] / (2.0 * depth - 1.0 + camera[2][2]);
 }
@@ -39,7 +43,7 @@ float intersectScene(vec3 origin, vec3 direction)
 		float k = float(i);
 		float hi = k * (0.025 + k * 0.019);
 		float next = distanceToScene(origin + direction * hi);
-		if(next >= 0.0 && gap < 0.0 && gap > -1e4)
+		if(next >= 0.0 && gap < 0.0)
 		{
 			for(int j = 0; j < 6; ++j)
 			{
@@ -93,9 +97,33 @@ void main()
 static const char* WavefrontVS = R"glsl(#version 120
 uniform sampler2D paths;
 uniform mat4 lightToView, camera;
+uniform vec2 pixel;
+uniform float gridPixel;
 uniform bool reference;
 varying vec2 incident, landing;
-varying float valid;
+varying float valid, edgeWeight;
+
+float edgeDistance(vec4 clip)
+{
+	vec2 margin = (0.5 - 0.5 * abs(clip.xy) / max(clip.w,0.001)) / pixel;
+	return min(margin.x,margin.y);
+}
+
+float validPath(vec2 uv)
+{
+	return texture2DLod(paths,uv,0.0).w > 0.0 ? 1.0 : 0.0;
+}
+
+// The grid connects each vertex to four axial neighbours and the two
+// corners on its shared diagonal. At the boundary of the valid rays,
+// taper both draws to zero across the last triangle.
+float raySupport(vec2 uv)
+{
+	vec2 dx = vec2(gridPixel,0.0);
+	vec2 dy = dx.yx;
+	return validPath(uv+dx) * validPath(uv-dx) * validPath(uv+dy) * validPath(uv-dy)
+		* validPath(uv+dx+dy) * validPath(uv-dx-dy);
+}
 
 void main()
 {
@@ -103,7 +131,20 @@ void main()
 	vec4 path = texture2DLod(paths,uv,0.0);
 	incident = (uv*2.0-1.0)/vec2(gl_ProjectionMatrix[0][0],gl_ProjectionMatrix[1][1]);
 	valid = path.w > 0.0 ? 1.0 : 0.0;
-	vec3 hit = reference && path.w > 0.0 ? vec3(incident,-1.0) * path.w : path.xyz;
+	vec3 direct = vec3(incident,-1.0) * path.w;
+	vec4 directClip = camera * (lightToView * vec4(direct,1.0));
+	vec4 bentClip = camera * (lightToView * vec4(path.xyz,1.0));
+
+	// The two footprints can end on different pixels. Fade both draws by
+	// the same amount as either endpoint approaches the viewport edge.
+	float margin = min(edgeDistance(directClip),edgeDistance(bentClip));
+	edgeWeight = smoothstep(0.0,0.045 / pixel.y,margin);
+	if(path.w > 0.0) edgeWeight *= raySupport(uv);
+
+	// Select the light-space hit before projection. Selecting between the
+	// two clip positions here lost the wavefront on the legacy GL path.
+	bool useDirect = reference && path.w > 0.0;
+	vec3 hit = useDirect ? direct : path.xyz;
 	landing = hit.xy / max(-hit.z,0.01);
 	gl_Position = hit.z < 0.0 ? camera * (lightToView * vec4(hit,1.0)) : vec4(0.0,0.0,0.0,1.0);
 }
@@ -115,7 +156,7 @@ uniform mat4 camera;
 uniform vec2 pixel;
 uniform bool reference;
 varying vec2 incident, landing;
-varying float valid;
+varying float valid, edgeWeight;
 
 float area(vec2 p)
 {
@@ -134,7 +175,7 @@ void main()
 	if(abs(1.0/gl_FragCoord.w - z) > max(0.018,0.006*z)) discard;
 	// Remove the old illumination once, including where refraction moves
 	// the beam away. The target is a signed floating point texture.
-	gl_FragColor = vec4(reference ? -1.0 : min(ratio,9.0));
+	gl_FragColor = vec4(edgeWeight * (reference ? -1.0 : min(ratio,9.0)));
 }
 )glsl";
 

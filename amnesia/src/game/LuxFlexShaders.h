@@ -248,7 +248,9 @@ vec3 surfaceNormal(vec2 uv, vec3 p, float invZ, out float coverage, out float co
 		height += w * d;
 	}
 
-	coverage = covered / area;
+	// Soften the last few pixels of refraction and tint using the
+	// support of the normal fit. Never extend it across dry pixels.
+	coverage = (covered / area) * smoothstep(0.42,0.94,weight / expected);
 	confidence = smoothstep(0.50,0.94,weight / expected);
 	// Regularize the fit for tiny, isolated droplets.
 	squares += vec2(0.001) - sum * sum / weight;
@@ -324,6 +326,8 @@ void main()
 	vec3 view = normalize(p);
 	float coverage, confidence;
 	vec3 normal = surfaceNormal(uv,p,invZ,coverage,confidence);
+	// Fully faded edges must not occlude later translucent draws.
+	if(coverage <= 0.0) discard;
 	if(dot(normal,view) > 0.0) normal = -normal;
 	vec3 ray = reflect(view,normal);
 	vec3 worldRay = ray * mat3(gl_ModelViewMatrix);

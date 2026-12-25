@@ -511,6 +511,7 @@ void cLuxFlexRenderer::DrawCaustics(cRendererCallbackFunctions* f, cLightSpot* s
 	f->SetBlendMode(eMaterialBlendMode_Add);
 	p = mpCaustics->mWave.mpProgram;
 	f->SetProgram(p);
+	p->SetFloat(p->GetVariableId("gridPixel"),1.f/cCaustics::GridSize);
 	p->SetVec2f(p->GetVariableId("pixel"),pixel);
 	p->SetMatrixf(p->GetVariableId("lightToView"),lightToView);
 	p->SetMatrixf(p->GetVariableId("camera"),f->GetFrustum()->GetProjectionMatrix());
