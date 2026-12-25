@@ -203,7 +203,8 @@ uniform float coneSlope;
 uniform sampler2D scene, opaqueDepth, surface, thickness;
 uniform vec2 pixel, viewportOrigin;
 uniform bool reflections, useGGX;
-uniform float surfaceRoughness;
+uniform float surfaceRoughness, turbidity;
+uniform vec3 scatteringColor;
 uniform vec4 lightPosition, lightColor;
 uniform vec3 roomCenter, roomHalfSize, roomLight;
 
@@ -469,16 +470,38 @@ void main()
 	if(sceneDepth(through) < z) through = uv;
 	vec3 background = fullScene(uv);
 	vec3 transmitted = fullScene(through);
-	vec3 transmittance = exp(-vec3(1.55,0.62,0.42) * t);
 
 	// Use the room light within its bounds, falling back to an estimate
 	// from the lit scene outside the box. Unlit water should stay dark.
 	vec3 worldPosition = (gl_ModelViewMatrixInverse * vec4(p,1.0)).xyz;
 	float luminance = dot(transmitted,vec3(0.30,0.59,0.11));
 	vec3 ambient = vec3(smoothstep(0.0,0.28,luminance));
-	if(all(lessThan(abs(worldPosition - roomCenter),roomHalfSize)))
+	bool inRoom = all(lessThan(abs(worldPosition - roomCenter),roomHalfSize));
+	if(inRoom)
 		ambient = clamp(roomLight,0.0,1.0);
-	vec3 color = mix(vec3(0.073,0.236,0.283) * ambient,transmitted,transmittance);
+	// Integrated particle chords estimate the distance through water in metres.
+	// Add neutral particle extinction to the existing water absorption. Blend
+	// the two source colors by their share of the extinction in each channel.
+	vec3 absorption = vec3(1.55,0.62,0.42);
+	vec3 extinction = absorption + vec3(turbidity);
+	vec3 illumination = ambient;
+	if(turbidity > 0.0)
+	{
+		// Use smooth lighting for suspended sediment. Using the individual
+		// floor texels here would keep their pattern visible in opaque water.
+		if(!inRoom && lightPosition.w > 0.0)
+		{
+			vec3 toLight = (lightPosition.xyz - p) / lightPosition.w;
+			float falloff = max(0.0,1.0 - dot(toLight,toLight));
+			illumination = clamp(lightColor.rgb * lightColor.a * falloff,0.0,1.0);
+		}
+		// Stop the scene-derived ambient estimate from imprinting the floor
+		// on the surface as the suspended particles obscure it.
+		ambient = mix(illumination,ambient,exp(-turbidity * t));
+	}
+	vec3 source = mix(vec3(0.073,0.236,0.283) * ambient,
+		scatteringColor * illumination,vec3(turbidity) / extinction);
+	vec3 color = mix(source,transmitted,exp(-extinction * t));
 	vec3 environment = mix(vec3(0.105,0.115,0.125),vec3(0.40,0.435,0.48),
 		smoothstep(-0.3,0.85,worldRay.y)) * ambient;
 	vec4 reflection = vec4(0.0);

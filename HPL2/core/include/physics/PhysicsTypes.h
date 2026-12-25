@@ -42,9 +42,18 @@ namespace hpl {
 		bool mbCaustics = true;
 		bool mbGGX = true;
 		float mfSurfaceRoughness = 0.18f;
+		float mfTurbidity = 0.0f; // Additional extinction per metre of water.
+		cVector3f mvScatteringColor = cVector3f(0.35f, 0.32f, 0.24f);
 		// These solver outputs only affect rendering. Zero disables each independently.
 		float mfSmoothing = 1.0f;
 		float mfAnisotropyScale = 1.25f;
+
+		static bool IsValidScatteringColor(const cVector3f& color)
+		{
+			for(float channel : color.v)
+				if(!(channel >= 0 && channel <= 1)) return false;
+			return true;
+		}
 	};
 
 	enum eCollideShapeType

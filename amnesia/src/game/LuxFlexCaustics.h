@@ -103,7 +103,8 @@ void main()
 )glsl";
 
 static const char* WavefrontVS = R"glsl(#version 120
-uniform sampler2D paths;
+uniform sampler2D paths, water;
+uniform float turbidity;
 uniform mat4 lightToView, camera;
 uniform vec2 pixel;
 uniform float gridPixel;
@@ -148,6 +149,16 @@ void main()
 	float margin = min(edgeDistance(directClip),edgeDistance(bentClip));
 	edgeWeight = smoothstep(0.0,0.045 / pixel.y,margin);
 	if(path.w > 0.0) edgeWeight *= raySupport(uv);
+
+	// Recover the same surface entry used by TraceFS. Only the refracted
+	// beam travels through the water. The reference draw must still remove
+	// the original spotlight contribution at full strength.
+	if(!reference && path.w > 0.0 && turbidity > 0.0)
+	{
+		float invZ = texture2DLod(water,uv,0.0).r;
+		vec3 entry = vec3(incident,-1.0) / max(invZ,1e-6);
+		edgeWeight *= exp(-turbidity * length(path.xyz - entry));
+	}
 
 	// Select the light-space hit before projection. Selecting between the
 	// two clip positions here lost the wavefront on the legacy GL path.

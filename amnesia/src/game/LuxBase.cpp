@@ -19,6 +19,7 @@
 
 #include "LuxBase.h"
 
+#include <cctype>
 #include <limits>
 #include <sstream>
 
@@ -1107,6 +1108,21 @@ static void ReadFlexSetting(cConfigFile* config, const char* name, bool& setting
 	else Warning("Invalid FleX %s '%s' in game.cfg, using %s.\n", name, text.c_str(), setting ? "true" : "false");
 }
 
+static void ReadFlexSetting(cConfigFile* config, const char* name, cVector3f& color)
+{
+	const tString text = config->GetString("FleX", name, "");
+	if(text.empty()) return;
+
+	std::istringstream input(text);
+	cVector3f value;
+	if((input >> value.x) && std::isspace(input.peek()) &&
+	   (input >> value.y) && std::isspace(input.peek()) &&
+	   (input >> value.z) && (input >> std::ws).eof() && cFlexSettings::IsValidScatteringColor(value))
+		color = value;
+	else
+		Warning("Invalid FleX %s '%s' in game.cfg, using %g %g %g.\n", name, text.c_str(), color.x, color.y, color.z);
+}
+
 template<class T>
 static void ReadFlexSetting(cConfigFile* config, const char* name, T& setting,
 	T minimum = 0, T maximum = (std::numeric_limits<T>::max)())
@@ -1213,6 +1229,8 @@ bool cLuxBase::InitEngine()
 	ReadFlexSetting(mpGameCfg, "Caustics", flex.mbCaustics);
 	ReadFlexSetting(mpGameCfg, "GGX", flex.mbGGX);
 	ReadFlexSetting(mpGameCfg, "SurfaceRoughness", flex.mfSurfaceRoughness, 0.0f, 1.0f);
+	ReadFlexSetting(mpGameCfg, "Turbidity", flex.mfTurbidity);
+	ReadFlexSetting(mpGameCfg, "ScatteringColor", flex.mvScatteringColor);
 	ReadFlexSetting(mpGameCfg, "Smoothing", flex.mfSmoothing, 0.0f, 1.0f);
 	ReadFlexSetting(mpGameCfg, "AnisotropyScale", flex.mfAnisotropyScale);
 	mpEngine->GetPhysics()->SetFlexSettings(flex);

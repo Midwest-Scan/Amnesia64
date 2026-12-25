@@ -154,6 +154,7 @@ struct cLuxFlexRenderer::cCaustics
 		   !mTrace.mpProgram->SetSamplerToUnit("shadow",7) ||
 		   !mWave.mpProgram->SetSamplerToUnit("opaqueDepth",1) ||
 		   !mWave.mpProgram->SetSamplerToUnit("paths",2) ||
+		   !mWave.mpProgram->SetSamplerToUnit("water",3) ||
 		   !mBlit.mpProgram->SetSamplerToUnit("litScene",0)) return false;
 		const char* samplers[] = {"albedo","opaqueDepth","energy","normals","radial","angular","gobo","shadow"};
 		for(int i = 0; i < 8; ++i)
@@ -498,7 +499,7 @@ void cLuxFlexRenderer::FilterDepth(cRendererCallbackFunctions* f, iFrameBuffer**
 	}
 }
 
-void cLuxFlexRenderer::DrawCaustics(cRendererCallbackFunctions* f, cLightSpot* spot, float zoom,
+void cLuxFlexRenderer::DrawCaustics(cRendererCallbackFunctions* f, cLightSpot* spot, float zoom, float turbidity,
 	iFrameBuffer* scene, const cVector2f& origin)
 {
 	auto& tex = mpCaustics->mpTexture;
@@ -554,10 +555,12 @@ void cLuxFlexRenderer::DrawCaustics(cRendererCallbackFunctions* f, cLightSpot* s
 	f->SetFrameBuffer(buffer[cCaustics::Flux]);
 	f->ClearFrameBuffer(eClearFrameBufferFlag_Color,false);
 	f->SetTexture(2,tex[cCaustics::Paths]);
+	f->SetTexture(3,tex[cCaustics::Depth]);
 	f->SetBlendMode(eMaterialBlendMode_Add);
 	p = mpCaustics->mWave.mpProgram;
 	f->SetProgram(p);
 	p->SetFloat(p->GetVariableId("gridPixel"),1.f/cCaustics::GridSize);
+	p->SetFloat(p->GetVariableId("turbidity"),turbidity);
 	p->SetVec2f(p->GetVariableId("pixel"),pixel);
 	p->SetMatrixf(p->GetVariableId("lightToView"),lightToView);
 	p->SetMatrixf(p->GetVariableId("camera"),f->GetFrustum()->GetProjectionMatrix());
@@ -629,7 +632,7 @@ void cLuxFlexRenderer::DrawSurface(cRendererCallbackFunctions* f, const cFlexSet
 	mpGfx->CopyFrameBufferToTexure(color,0,size,0);
 	f->SetTexture(1,tex[cTargets::OpaqueDepth]);
 	const cVector2f origin(float(pos.x),float(height - size.y - pos.y));
-	if(spot) DrawCaustics(f,spot,zoom,scene,origin);
+	if(spot) DrawCaustics(f,spot,zoom,settings.mfTurbidity,scene,origin);
 
 	// Reuse the same stream for nearest depth and accumulated thickness.
 	iGpuProgram* program = mEllipsoids.mpProgram;
@@ -695,6 +698,8 @@ void cLuxFlexRenderer::DrawSurface(cRendererCallbackFunctions* f, const cFlexSet
 	program->SetInt(program->GetVariableId("reflections"),settings.mbScreenSpaceReflections ? 1 : 0);
 	program->SetInt(program->GetVariableId("useGGX"),settings.mbGGX ? 1 : 0);
 	program->SetFloat(program->GetVariableId("surfaceRoughness"),settings.mfSurfaceRoughness);
+	program->SetFloat(program->GetVariableId("turbidity"),settings.mfTurbidity);
+	program->SetVec3f(program->GetVariableId("scatteringColor"),settings.mvScatteringColor);
 	SetFluidLight(f,program);
 	f->DrawQuad(cVector3f(-1,-1,0),cVector2f(2,2));
 	if(cone)

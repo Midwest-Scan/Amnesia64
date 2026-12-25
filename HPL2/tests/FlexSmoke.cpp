@@ -175,11 +175,22 @@ namespace
 		Check(defaults.mbSurfaceRendering && defaults.mbScreenSpaceReflections && defaults.mbCaustics &&
 			defaults.mfSmoothing > 0 && defaults.mfAnisotropyScale > 0, "Surface outputs disabled by default");
 		Check(defaults.mbGGX && defaults.mfSurfaceRoughness == 0.18f, "Unexpected water shading defaults");
+		Check(defaults.mfTurbidity == 0 && defaults.mvScatteringColor == cVector3f(0.35f, 0.32f, 0.24f),
+			"Unexpected water turbidity defaults");
 		for(float invalid : {-1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
 		{
 			auto settings = defaults;
 			settings.mfSurfaceRoughness = invalid;
 			Check(!world.SetFlexSettings(settings), "Invalid surface roughness accepted");
+			settings = defaults;
+			settings.mfTurbidity = invalid;
+			Check(!world.SetFlexSettings(settings), "Invalid turbidity accepted");
+			for(int i = 0; i < 3; ++i)
+			{
+				settings = defaults;
+				settings.mvScatteringColor.v[i] = invalid;
+				Check(!world.SetFlexSettings(settings), "Invalid scattering color accepted");
+			}
 			settings = defaults;
 			settings.mfSmoothing = invalid;
 			Check(!world.SetFlexSettings(settings), "Invalid smoothing accepted");
@@ -193,6 +204,9 @@ namespace
 		settings = defaults;
 		settings.mfSurfaceRoughness = 1.1f;
 		Check(!world.SetFlexSettings(settings), "Excess surface roughness accepted");
+		settings = defaults;
+		settings.mvScatteringColor.y = 1.1f;
+		Check(!world.SetFlexSettings(settings), "Excess scattering color accepted");
 		Check(world.GetFlexSurfaceParticles().empty(), "Surface before emission");
 		Check(world.EmitFlexFluid(cVector3f(0, 4, 0), 0, 10), "Could not emit surface test block");
 		CheckSurfaceSamples(world.GetFlexSurfaceParticles(), world.GetFlexParticles(), false, false);
@@ -216,6 +230,8 @@ namespace
 			settings.mbCaustics = (mask & 1) != 0;
 			settings.mbGGX = (mask & 2) != 0;
 			settings.mfSurfaceRoughness = (mask & 1) ? 1.0f : 0.0f;
+			settings.mfTurbidity = (mask & 2) ? 0.5f : 4.0f;
+			settings.mvScatteringColor = cVector3f(0.0f, 0.25f, 1.0f);
 			settings.mfSmoothing = (mask & 1) ? 0.75f : 0;
 			settings.mfAnisotropyScale = (mask & 2) ? defaults.mfAnisotropyScale : 0;
 			Check(world.SetFlexSettings(settings), "Could not change fluid render outputs");
@@ -224,6 +240,9 @@ namespace
 			Check(world.GetFlexSettings().mbGGX == settings.mbGGX &&
 				world.GetFlexSettings().mfSurfaceRoughness == settings.mfSurfaceRoughness,
 				"Water shading settings did not reach the live world");
+			Check(world.GetFlexSettings().mfTurbidity == settings.mfTurbidity &&
+				world.GetFlexSettings().mvScatteringColor == settings.mvScatteringColor,
+				"Water turbidity settings did not reach the live world");
 			Step(world, 1, 1001);
 			CheckSurfaceSamples(world.GetFlexSurfaceParticles(), world.GetFlexParticles(),
 				settings.mfSmoothing > 0, settings.mfAnisotropyScale > 0);

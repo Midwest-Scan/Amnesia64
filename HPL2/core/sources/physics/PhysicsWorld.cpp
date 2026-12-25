@@ -220,6 +220,8 @@ namespace hpl {
 			!std::isfinite(settings.mfStaticFriction) || settings.mfStaticFriction < 0 ||
 			!std::isfinite(settings.mfDynamicFriction) || settings.mfDynamicFriction < 0 ||
 			!(settings.mfSurfaceRoughness >= 0 && settings.mfSurfaceRoughness <= 1) ||
+			!std::isfinite(settings.mfTurbidity) || settings.mfTurbidity < 0 ||
+			!cFlexSettings::IsValidScatteringColor(settings.mvScatteringColor) ||
 			!(settings.mfSmoothing >= 0 && settings.mfSmoothing <= 1) ||
 			!std::isfinite(settings.mfAnisotropyScale) || settings.mfAnisotropyScale < 0) return false;
 		if((mpFlex || mpFlexBindings) && settings.mlMaxParticles != mFlexSettings.mlMaxParticles)

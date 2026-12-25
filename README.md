@@ -116,6 +116,7 @@ optional. A missing or invalid value falls back to its own default.
 <FleX MaxParticles="16000" StaticFriction="0.4" DynamicFriction="0.4"
       SurfaceRendering="true" ScreenSpaceReflections="true" Caustics="true"
       GGX="true" SurfaceRoughness="0.18"
+      Turbidity="0.0" ScatteringColor="0.35 0.32 0.24"
       Smoothing="1.0" AnisotropyScale="1.25" />
 ```
 
@@ -145,6 +146,8 @@ embedded in the executable. These settings only affect how the fluid looks.
 | `Caustics` | Set to `false` to skip spotlight caustics. This works independently of reflections. |
 | `GGX` | Enables Cook–Torrance highlights and exact air–water Fresnel reflectance. Set to `false` to restore the previous Phong highlights and reflection curve. |
 | `SurfaceRoughness` | GGX roughness from `0` to `1`, default `0.18`. Larger values broaden highlights and soften screen-space reflections. Zero keeps reflections sharp. Only the highlights use a minimum roughness of `0.1` for numerical stability. |
+| `Turbidity` | Additional light extinction per metre of water. Accepts finite, nonnegative values. The default of `0` keeps the water clear. Try `0.5` for light sediment or `1.5` for murky water. |
+| `ScatteringColor` | Tint of light scattered by suspended particles. Supply three space-separated RGB values from `0` to `1`. Defaults to `0.35 0.32 0.24` and has no effect at zero turbidity. |
 | `Smoothing` | FleX position smoothing from `0` to `1`. Zero uses the original particle centers. The screen-space depth filter still runs. |
 | `AnisotropyScale` | Nonnegative FleX scale for the three particle axes. Zero uses spherical samples. The renderer limits extreme shapes to keep the surface stable. |
 
@@ -173,6 +176,13 @@ Lux reconstructs the water from the spotlight, refracts a grid of rays and
 compares their projected areas with and without water. It applies the change
 to the spotlight's diffuse lighting before refraction and reflection, using
 the original falloff, gobo and shadow map where available.
+
+Turbidity uses the accumulated water thickness along the view ray to fade
+submerged detail toward the lit scattering color. It works with caustics
+and reflections disabled. When caustics are enabled, Lux also attenuates
+the incoming spotlight along each refracted ray. This assumes continuous
+water from the entry surface to the receiver, so air gaps under splashes
+can make the caustics too dim.
 
 Floors, walls and props can receive caustics. The ray search uses visible
 opaque depth and extends about four metres from the water surface. Hidden
@@ -216,8 +226,8 @@ PowerShell from the repository root. Use the same configuration as Lux.
 MSBuild.exe HPL2\tests\FlexSmoke.vcxproj /t:Run /p:Configuration=Release /p:Platform=x64
 ```
 
-The test covers surface readback, smoothing, anisotropy, XML validation,
-mesh sampling, cache reuse, pivot transforms,
+The test covers surface readback, smoothing, anisotropy, live water shading
+settings, XML validation, mesh sampling, cache reuse, pivot transforms,
 throw velocity, spin, sliding friction, holder collision filtering, fluid and
 rigid collisions, removal during motion, clearing, restarting and capacity.
 It requires no game assets or window.

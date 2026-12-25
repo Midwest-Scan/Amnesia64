@@ -27,7 +27,7 @@ private:
 	struct cCaustics;
 	bool PrepareSurface(cRendererCallbackFunctions* apFunctions);
 	bool PrepareCaustics(cRendererCallbackFunctions* apFunctions);
-	void DrawCaustics(cRendererCallbackFunctions* apFunctions, cLightSpot* apLight, float afZoom,
+	void DrawCaustics(cRendererCallbackFunctions* apFunctions, cLightSpot* apLight, float afZoom, float afTurbidity,
 		iFrameBuffer* apScene, const cVector2f& avOrigin);
 	void FilterDepth(cRendererCallbackFunctions* apFunctions, iFrameBuffer** apBuffers,
 		iTexture** apTextures, const cVector2f& avPixel, bool abLight);
