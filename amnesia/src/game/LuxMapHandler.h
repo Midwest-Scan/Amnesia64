@@ -27,6 +27,7 @@
 //----------------------------------------------
 
 class cLuxMap;
+class cLuxFlexRenderer;
 class cLuxSavedGameMapCollection;
 class cLuxModelCache;
 
@@ -52,13 +53,14 @@ class cLuxDebugRenderCallback : public iRendererCallback
 {
 public:
 	cLuxDebugRenderCallback();
+	~cLuxDebugRenderCallback();
 
 	void OnPostSolidDraw(cRendererCallbackFunctions* apFunctions);
 
 	void OnPostTranslucentDraw(cRendererCallbackFunctions* apFunctions);
 
-	iPhysicsWorld* mpPhysicsWorld;
-	iLowLevelGraphics* mpLowLevelGfx;
+private:
+	cLuxFlexRenderer* mpFlexRenderer;
 };
 
 

@@ -275,6 +275,7 @@ namespace hpl {
 		mpCurrentBody->SetGravity(false);
 		mpCurrentBody->SetIsCharacter(true);
 		mpCurrentBody->SetCharacterBody(this);
+		mlCollideFlags = eFlagBit_All;
 		mpCurrentBody->SetCollideFlags(mlCollideFlags);
 		mpCurrentBody->SetCollideCharacter(true);
 		
@@ -304,8 +305,6 @@ namespace hpl {
 
 		mfYaw =0;
 		mfPitch =0;
-
-		mlCollideFlags = eFlagBit_All;
 
 		//The maximum angle of a slope (compare to gravity direction) where no sliding occurs
 		mfMaxNoSlideSlopeAngleCos = cos(cMath::ToRad(45.0f));

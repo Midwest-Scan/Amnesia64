@@ -21,6 +21,7 @@
 #define HPL_PHYSICS_WORLD_H
 
 #include <map>
+#include <memory>
 #include "system/SystemTypes.h"
 #include "math/MathTypes.h"
 #include "graphics/GraphicsTypes.h"
@@ -33,6 +34,7 @@
 namespace hpl {
 
 	class iCollideShape;
+	class iFlexWorld;
 	class iVertexBuffer;
 	class iPhysicsBody;
 	class iLowLevelGraphics;
@@ -97,6 +99,12 @@ namespace hpl {
 	
 		void Update(float afTimeStep);
 		virtual void Simulate(float afTimeStep)=0;
+
+		// Optional world-space fluid. Newton bodies drive FleX colliders one way.
+		static constexpr float FlexSpacing = 0.065f;
+		bool EmitFlexFluid(const cVector3f& avCenter, const cVector3f& avVelocity, int alSide);
+		void ClearFlexParticles();
+		const std::vector<cVector3f>& GetFlexParticles() const;
 
 		virtual void  SetMaxTimeStep(float afTimeStep)=0;
 		virtual float GetMaxTimeStep()=0;
@@ -280,6 +288,9 @@ namespace hpl {
 
 		tCollidePointVec mvContactPoints;
 		bool mbSaveContactPoints;
+
+	private:
+		std::unique_ptr<iFlexWorld> mpFlex;
 	};
 };
 #endif // HPL_PHYSICS_WORLD_H

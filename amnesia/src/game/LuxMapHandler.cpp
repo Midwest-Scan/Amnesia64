@@ -20,6 +20,7 @@
 #include "LuxMapHandler.h"
 
 #include "LuxMap.h"
+#include "LuxFlexRenderer.h"
 #include "LuxPlayer.h"
 #include "LuxEffectRenderer.h"
 #include "LuxEffectHandler.h"
@@ -108,16 +109,29 @@ void cMapHandlerSoundCallback::OnStart(cSoundEntity *apSoundEntity)
 
 //-----------------------------------------------------------------------
 
-cLuxDebugRenderCallback::cLuxDebugRenderCallback()
+cLuxDebugRenderCallback::cLuxDebugRenderCallback() : mpFlexRenderer(NULL)
 {
+}
+
+cLuxDebugRenderCallback::~cLuxDebugRenderCallback()
+{
+	if(mpFlexRenderer) hplDelete(mpFlexRenderer);
 }
 
 //-----------------------------------------------------------------------
 
 void cLuxDebugRenderCallback::OnPostSolidDraw(cRendererCallbackFunctions* apFunctions)
 {
-	if(mpPhysicsWorld)
+	cLuxMap* pMap = gpBase->mpMapHandler->GetCurrentMap();
+	if(pMap && pMap->GetPhysicsWorld())
 	{
+		const auto& vParticles = pMap->GetPhysicsWorld()->GetFlexParticles();
+		if(!vParticles.empty())
+		{
+			if(!mpFlexRenderer) mpFlexRenderer = hplNew(cLuxFlexRenderer, (apFunctions->GetLowLevelGfx()));
+			mpFlexRenderer->Draw(apFunctions, vParticles);
+		}
+
 		apFunctions->SetMatrix(NULL);
 		apFunctions->SetBlendMode(eMaterialBlendMode_Alpha);
 		apFunctions->SetTextureRange(NULL,0);
@@ -125,8 +139,6 @@ void cLuxDebugRenderCallback::OnPostSolidDraw(cRendererCallbackFunctions* apFunc
 		
 		apFunctions->SetDepthTest(true);
 		apFunctions->SetDepthWrite(false);
-
-		//mpPhysicsWorld->RenderDebugGeometry(apFunctions->GetLowLevelGfx(), cColor(1,1,1,1));
 	}
 
 	gpBase->mpDebugHandler->RenderSolid(apFunctions);
@@ -467,9 +479,6 @@ void cLuxMapHandler::SetCurrentMap(cLuxMap* apMap, bool abRunScript, bool abFirs
 
 		//Set this as world in viewport
 		mpViewport->SetWorld(mpCurrentMap->GetWorld());
-
-		mRenderCallback.mpPhysicsWorld = mpCurrentMap->GetPhysicsWorld();
-		mRenderCallback.mpLowLevelGfx = gpBase->mpEngine->GetGraphics()->GetLowLevel();
 	}
 	else
 	{

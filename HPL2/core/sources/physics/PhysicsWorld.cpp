@@ -18,6 +18,7 @@
  */
 
 #include "physics/PhysicsWorld.h"
+#include "impl/FlexWorld.h"
 
 #include "physics/CollideShape.h"
 #include "physics/PhysicsBody.h"
@@ -173,6 +174,34 @@ namespace hpl {
 
 			pRope->UpdateAfterSimulate(afTimeStep);
 		}
+
+		// Use the final Newton poses, once per world tick (never per viewport).
+		if(mpFlex && afTimeStep > 0 && !mpFlex->Update(*this, afTimeStep))
+		{
+			Warning("FleX update failed, releasing the fluid solver.\n");
+			ClearFlexParticles();
+		}
+	}
+
+	bool iPhysicsWorld::EmitFlexFluid(const cVector3f& avCenter, const cVector3f& avVelocity, int alSide)
+	{
+		if(alSide <= 0 || alSide > iFlexWorld::MaxParticles ||
+			1LL * alSide * alSide * alSide > iFlexWorld::MaxParticles) return false;
+		for(int i = 0; i < 3; ++i)
+			if(!std::isfinite(avCenter.v[i]) || !std::isfinite(avVelocity.v[i])) return false;
+		if(!mpFlex) mpFlex = iFlexWorld::Create();
+		return mpFlex && mpFlex->Emit(avCenter, avVelocity, alSide);
+	}
+
+	void iPhysicsWorld::ClearFlexParticles()
+	{
+		mpFlex.reset();
+	}
+
+	const std::vector<cVector3f>& iPhysicsWorld::GetFlexParticles() const
+	{
+		static const std::vector<cVector3f> empty;
+		return mpFlex ? mpFlex->GetParticles() : empty;
 	}
 	
 	//-----------------------------------------------------------------------
@@ -198,6 +227,7 @@ namespace hpl {
 			iPhysicsBody *pBody = *it;
 			if(pBody == apBody)
 			{
+				if(mpFlex) mpFlex->ForgetBody(pBody);
 				pBody->Destroy();
 				hplDelete(pBody);
 				mlstBodies.erase(it);
@@ -347,6 +377,7 @@ namespace hpl {
 	
 	void iPhysicsWorld::DestroyAll()
 	{
+		ClearFlexParticles();
 		STLDeleteAll(mlstCharBodies);
 		
 		//Bodies

@@ -231,6 +231,7 @@
     <ClCompile Include="LuxMainMenu_Profile.cpp" />
     <ClCompile Include="LuxMap.cpp" />
     <ClCompile Include="LuxMapHandler.cpp" />
+    <ClCompile Include="LuxFlexRenderer.cpp" />
     <ClCompile Include="LuxMapHelper.cpp" />
     <ClCompile Include="LuxMessageHandler.cpp" />
     <ClCompile Include="LuxMusicHandler.cpp" />
@@ -341,6 +342,7 @@
     <ClInclude Include="LuxMainMenu_Profile.h" />
     <ClInclude Include="LuxMap.h" />
     <ClInclude Include="LuxMapHandler.h" />
+    <ClInclude Include="LuxFlexRenderer.h" />
     <ClInclude Include="LuxMapHelper.h" />
     <ClInclude Include="LuxMessageHandler.h" />
     <ClInclude Include="LuxMusicHandler.h" />
@@ -390,6 +392,15 @@
     </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <PropertyGroup>
+    <FlexSdk>$(ProjectDir)..\..\..\HPL2\dependencies\FleX</FlexSdk>
+  </PropertyGroup>
+  <Target Name="StageFlexRuntime" AfterTargets="Build" Condition="'$(Platform)'=='x64' and Exists('$(FlexSdk)\include\NvFlex.h')">
+    <ItemGroup>
+      <FlexFile Include="$(FlexSdk)\bin\win64\NvFlexReleaseCUDA_x64.dll;$(FlexSdk)\bin\win64\cudart64_92.dll;$(FlexSdk)\LICENSE.txt" />
+    </ItemGroup>
+    <Copy SourceFiles="@(FlexFile)" DestinationFolder="$(TargetDir)FleX\" SkipUnchangedFiles="true" />
+  </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
 </Project>

@@ -31,7 +31,9 @@
 #include "LuxInventory.h"
 #include "LuxJournal.h"
 #include "LuxMessageHandler.h"
+#include "LuxMap.h"
 #include "LuxMapHandler.h"
+#include "LuxMapHelper.h"
 #include "LuxSaveHandler.h"
 #include "LuxEffectHandler.h"
 #include "LuxConfigHandler.h"
@@ -79,6 +81,8 @@ static cLuxAction gvLuxActions[] =
 	cLuxAction("QuickSave",eLuxAction_QuickSave,	false, eLuxActionCategory_System),
 	cLuxAction("QuickLoad",eLuxAction_QuickLoad,	false, eLuxActionCategory_System),
 	cLuxAction("FastForward",eLuxAction_FastForward,	false, eLuxActionCategory_System),
+	cLuxAction("EmitFlexFluid", eLuxAction_EmitFlexFluid, false, eLuxActionCategory_System),
+	cLuxAction("ClearFlexParticles", eLuxAction_ClearFlexParticles, false, eLuxActionCategory_System),
 
 	cLuxAction("Inventory",eLuxAction_Inventory,	true, eLuxActionCategory_Misc),
 	cLuxAction("Journal",eLuxAction_Journal,		true, eLuxActionCategory_Misc),
@@ -188,6 +192,8 @@ static cLuxInput gvLuxInputs[] =
 	cLuxInput("Keyboard", eKey_F4, eLuxAction_QuickSave),
 	cLuxInput("Keyboard", eKey_F5, eLuxAction_QuickLoad),
 	cLuxInput("Keyboard", eKey_F3, eLuxAction_FastForward),
+	cLuxInput("Keyboard", eKey_F6, eLuxAction_EmitFlexFluid),
+	cLuxInput("Keyboard", eKey_F7, eLuxAction_ClearFlexParticles),
 	
 	cLuxInput("Keyboard", eKey_Tab, eLuxAction_Inventory),
 	cLuxInput("Keyboard", eKey_J, eLuxAction_Journal),
@@ -971,6 +977,43 @@ void cLuxInputHandler::UpdateGameInput()
 }
 //-----------------------------------------------------------------------
 
+static void EmitFlexTestBlock(iPhysicsWorld* apWorld, cCamera* apCamera)
+{
+	const cVector3f vEye = apCamera->GetPosition();
+	const cVector3f vForward = apCamera->GetForward();
+	const int lSide = 10;
+	// Include both outer particle radii and a little clearance.
+	const float fSize = (lSide + 0.1f) * iPhysicsWorld::FlexSpacing;
+
+	// A ray prevents emitting through a thin wall. Also check the full block
+	// at the proposed position and pull it closer if a corner hits a prop.
+	struct cFluidRay : cLuxClosestCharColliderCallback
+	{
+		bool BeforeIntersect(iPhysicsBody* apBody) override
+		{
+			// Held objects can still block fluid while ignoring the player.
+			return apBody->IsActive() && apBody->GetCollide() && apBody->GetCollideFlags() && !apBody->IsCharacter();
+		}
+	} ray;
+	float fDistance = 1.1f;
+	ray.Reset();
+	apWorld->CastRay(&ray, vEye, vEye + vForward * fDistance, true, true, false, true);
+	if(ray.mpClosestBody) fDistance = ray.mfClosestDist - fSize * 0.5f;
+
+	iCollideShape* pVolume = apWorld->CreateBoxShape(cVector3f(fSize), NULL);
+	while(fDistance >= 0.55f && apWorld->CheckShapeWorldCollision(NULL, pVolume,
+			cMath::MatrixTranslate(vEye + vForward * fDistance)))
+		fDistance -= 0.1f;
+	apWorld->DestroyShape(pVolume);
+
+	if(fDistance < 0.55f)
+		gpBase->mpMessageHandler->SetMessage(_W("FleX needs more space. Aim away from the obstruction."), 2.0f);
+	else if(!apWorld->EmitFlexFluid(vEye + vForward * fDistance, vForward * 3.8f, lSide))
+		gpBase->mpMessageHandler->SetMessage(_W("FleX could not emit fluid. Check the log or press F7 to clear."), 3.0f);
+}
+
+//-----------------------------------------------------------------------
+
 void cLuxInputHandler::UpdateGamePlayerInput()
 {
 	/////////////////
@@ -988,6 +1031,15 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 		return;
 	}
 	if(mpPlayer->IsActive()==false) return;
+
+	cLuxMap* pMap = gpBase->mpMapHandler->GetCurrentMap();
+	if(pMap && pMap->GetPhysicsWorld())
+	{
+		if(mpInput->BecameTriggerd(eLuxAction_ClearFlexParticles))
+			pMap->GetPhysicsWorld()->ClearFlexParticles();
+		else if(mpInput->BecameTriggerd(eLuxAction_EmitFlexFluid))
+			EmitFlexTestBlock(pMap->GetPhysicsWorld(), mpPlayer->GetCamera());
+	}
 
 	////////////////////
 	// High level

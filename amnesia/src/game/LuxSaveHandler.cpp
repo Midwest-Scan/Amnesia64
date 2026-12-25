@@ -436,6 +436,8 @@ void cLuxSaveHandler::LoadSaveGameData(cLuxSaveGame_SaveData *apSave)
 	//Clear current
 	else
 	{
+		// Same-map quickloads reuse the physics world. Fluid is transient.
+		pCurrentMap->GetPhysicsWorld()->ClearFlexParticles();
 		pCurrentMap->GetWorld()->DestroyAllSoundEntities();
 		pCurrentMap->GetWorld()->DestroyAllParticleSystems();
 

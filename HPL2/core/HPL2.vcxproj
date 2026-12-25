@@ -346,6 +346,9 @@
     <ClInclude Include="include\impl\PhysicsMaterialNewton.h" />
     <ClInclude Include="include\impl\PhysicsRopeNewton.h" />
     <ClInclude Include="include\impl\PhysicsWorldNewton.h" />
+    <ClInclude Include="include\impl\FlexGeometryNewton.h" />
+    <ClInclude Include="include\impl\FlexWorld.h" />
+    <ClInclude Include="sources\impl\FlexRuntime.h" />
     <ClInclude Include="include\impl\FmodSoundChannel.h" />
     <ClInclude Include="include\impl\FmodSoundData.h" />
     <ClInclude Include="include\impl\LowLevelSoundOpenAL.h" />
@@ -658,6 +661,11 @@
     <ClCompile Include="sources\impl\PhysicsMaterialNewton.cpp" />
     <ClCompile Include="sources\impl\PhysicsRopeNewton.cpp" />
     <ClCompile Include="sources\impl\PhysicsWorldNewton.cpp" />
+    <ClCompile Include="sources\impl\FlexGeometryNewton.cpp" />
+    <ClCompile Include="sources\impl\FlexWorld.cpp">
+      <AdditionalIncludeDirectories>$(ProjectDir)..\dependencies\FleX\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions Condition="'$(Platform)'=='x64' and Exists('$(ProjectDir)..\dependencies\FleX\include\NvFlex.h')">HPL_USE_FLEX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="sources\impl\FmodSoundChannel.cpp" />
     <ClCompile Include="sources\impl\FmodSoundData.cpp" />
     <ClCompile Include="sources\impl\LowLevelSoundOpenAL.cpp" />

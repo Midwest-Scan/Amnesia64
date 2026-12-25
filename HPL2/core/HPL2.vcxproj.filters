@@ -621,6 +621,15 @@
     <ClInclude Include="include\impl\PhysicsWorldNewton.h">
       <Filter>Impl\Physics</Filter>
     </ClInclude>
+    <ClInclude Include="include\impl\FlexGeometryNewton.h">
+      <Filter>Impl\Physics</Filter>
+    </ClInclude>
+    <ClInclude Include="include\impl\FlexWorld.h">
+      <Filter>Impl\Physics</Filter>
+    </ClInclude>
+    <ClInclude Include="sources\impl\FlexRuntime.h">
+      <Filter>Impl\Physics</Filter>
+    </ClInclude>
     <ClInclude Include="include\impl\FmodSoundChannel.h">
       <Filter>Impl\Sound</Filter>
     </ClInclude>
@@ -1549,6 +1558,12 @@
       <Filter>Impl\Physics</Filter>
     </ClCompile>
     <ClCompile Include="sources\impl\PhysicsWorldNewton.cpp">
+      <Filter>Impl\Physics</Filter>
+    </ClCompile>
+    <ClCompile Include="sources\impl\FlexGeometryNewton.cpp">
+      <Filter>Impl\Physics</Filter>
+    </ClCompile>
+    <ClCompile Include="sources\impl\FlexWorld.cpp">
       <Filter>Impl\Physics</Filter>
     </ClCompile>
     <ClCompile Include="sources\impl\FmodSoundChannel.cpp">
