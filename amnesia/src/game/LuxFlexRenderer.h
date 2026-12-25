@@ -10,6 +10,7 @@ public:
 	explicit cLuxFlexRenderer(iLowLevelGraphics* apGfx);
 	~cLuxFlexRenderer();
 
+	bool ReserveParticles(int alCapacity, bool abAxes);
 	void Draw(cRendererCallbackFunctions* apFunctions, iPhysicsWorld* apWorld);
 
 private:
@@ -32,7 +33,6 @@ private:
 	void FilterDepth(cRendererCallbackFunctions* apFunctions, iFrameBuffer** apBuffers,
 		iTexture** apTextures, const cVector2f& avPixel, bool abLight);
 	void DrawSurface(cRendererCallbackFunctions* apFunctions, const cFlexSettings& aSettings, cLightSpot* apLight, float afZoom);
-	bool PrepareBuffer(int alCount, bool abAxes);
 
 	iLowLevelGraphics* mpGfx;
 	cProgram mSpheres, mEllipsoids, mFilter, mComposite;

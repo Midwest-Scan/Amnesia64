@@ -115,6 +115,30 @@ namespace hpl {
 	
 	//-----------------------------------------------------------------------
 
+	void cVertexBufferOGL_VBO::UpdateVertexPrefix(tVertexElementFlag aTypes, int alVertexCount)
+	{
+		if(alVertexCount <= 0) return;
+
+		// CompileSpecific allocated the full arrays. Keep that storage as the live count changes.
+		for(auto* pElement : mvElementArrays)
+		{
+			if(!(aTypes & pElement->mFlag) || !pElement->mlGLHandle) continue;
+
+			const size_t components = size_t(alVertexCount) * pElement->mlElementNum;
+			if(components > pElement->Size())
+			{
+				Error("Vertex buffer update exceeds array size for element %d.\n", pElement->mType);
+				continue;
+			}
+			glBindBufferARB(GL_ARRAY_BUFFER_ARB, pElement->mlGLHandle);
+			glBufferSubDataARB(GL_ARRAY_BUFFER_ARB, 0, components * GetVertexFormatByteSize(pElement->mFormat),
+				pElement->GetArrayPtr());
+		}
+		glBindBufferARB(GL_ARRAY_BUFFER_ARB, 0);
+	}
+
+	//-----------------------------------------------------------------------
+
 	void cVertexBufferOGL_VBO::Draw(eVertexBufferDrawType aDrawType)
 	{
 		;

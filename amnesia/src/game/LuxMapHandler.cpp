@@ -120,6 +120,15 @@ cLuxDebugRenderCallback::~cLuxDebugRenderCallback()
 
 //-----------------------------------------------------------------------
 
+cLuxFlexRenderer* cLuxDebugRenderCallback::GetFlexRenderer()
+{
+	if(!mpFlexRenderer)
+		mpFlexRenderer = hplNew(cLuxFlexRenderer, (gpBase->mpEngine->GetGraphics()->GetLowLevel()));
+	return mpFlexRenderer;
+}
+
+//-----------------------------------------------------------------------
+
 void cLuxDebugRenderCallback::OnPostSolidDraw(cRendererCallbackFunctions* apFunctions)
 {
 	cLuxMap* pMap = gpBase->mpMapHandler->GetCurrentMap();
@@ -127,10 +136,7 @@ void cLuxDebugRenderCallback::OnPostSolidDraw(cRendererCallbackFunctions* apFunc
 	{
 		iPhysicsWorld* pWorld = pMap->GetPhysicsWorld();
 		if(!apFunctions->GetSettings()->mbIsReflection && !pWorld->GetFlexParticles().empty())
-		{
-			if(!mpFlexRenderer) mpFlexRenderer = hplNew(cLuxFlexRenderer, (apFunctions->GetLowLevelGfx()));
-			mpFlexRenderer->Draw(apFunctions, pWorld);
-		}
+			GetFlexRenderer()->Draw(apFunctions, pWorld);
 
 		apFunctions->SetMatrix(NULL);
 		apFunctions->SetBlendMode(eMaterialBlendMode_Alpha);
@@ -479,6 +485,14 @@ void cLuxMapHandler::SetCurrentMap(cLuxMap* apMap, bool abRunScript, bool abFirs
 
 		//Set this as world in viewport
 		mpViewport->SetWorld(mpCurrentMap->GetWorld());
+
+		// Move buffer creation into map loading without starting FleX on ordinary maps.
+		iPhysicsWorld* world = mpCurrentMap->GetPhysicsWorld();
+		if(world && world->HasFlexSolver())
+		{
+			const cFlexSettings& settings = world->GetFlexSettings();
+			mRenderCallback.GetFlexRenderer()->ReserveParticles(settings.mlMaxParticles,settings.mbSurfaceRendering);
+		}
 	}
 	else
 	{

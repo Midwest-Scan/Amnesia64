@@ -126,6 +126,7 @@ namespace hpl {
 		// Capacity is fixed once the solver or mesh cache has been created.
 		bool SetFlexSettings(const cFlexSettings& aSettings);
 		const cFlexSettings& GetFlexSettings() const { return mFlexSettings; }
+		bool HasFlexSolver() const { return mpFlex != nullptr; }
 
 		bool EmitFlexFluid(const cVector3f& avCenter, const cVector3f& avVelocity, int alSide);
 		void ClearFlexParticles();

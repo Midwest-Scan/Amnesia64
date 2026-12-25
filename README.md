@@ -157,6 +157,14 @@ The engine accepts whole numbers from 1 to 5,592,405 to keep neighbor buffer
 sizes within a signed 32-bit byte count. Available memory can limit the
 practical size further.
 
+The water renderer reserves one quad per `MaxParticles` slot when a map
+loads with an active FleX solver. Maps without a solver defer this allocation
+until the first fluid draw. Clearing and refilling the water reuses the
+buffer. Only active particles are updated and drawn.
+
+At 100,000 slots, the surface mesh uses about 24 MiB each in host and GPU
+memory. Debug spheres alone use about 10 MiB each.
+
 Static friction resists the start of sliding. Dynamic friction slows a sliding
 body. Both accept finite, nonnegative numbers, including zero. They apply
 to FleX rigid bodies and fluid touching Newton collision

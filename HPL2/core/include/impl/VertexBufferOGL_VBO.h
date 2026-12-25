@@ -34,6 +34,7 @@ namespace hpl {
 		~cVertexBufferOGL_VBO();
 
 		void UpdateData(tVertexElementFlag aTypes, bool abIndices);
+		void UpdateVertexPrefix(tVertexElementFlag aTypes, int alVertexCount) override;
 				
 		void Draw(eVertexBufferDrawType aDrawType = eVertexBufferDrawType_LastEnum);
 		void DrawIndices(unsigned int *apIndices, int alCount,

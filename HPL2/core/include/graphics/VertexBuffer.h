@@ -59,6 +59,11 @@ namespace hpl {
 		
 		virtual bool Compile(tVertexCompileFlag aFlags)=0;
 		virtual void UpdateData(tVertexElementFlag aTypes, bool abIndices)=0;
+		// Update the first alVertexCount vertices of fixed-size arrays, leaving indices alone.
+		virtual void UpdateVertexPrefix(tVertexElementFlag aTypes, int alVertexCount)
+		{
+			UpdateData(aTypes, false);
+		}
 		
 		/**
 		* This creates a double of the vertex array with w=0.

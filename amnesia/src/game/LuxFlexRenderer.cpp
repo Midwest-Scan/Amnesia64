@@ -11,6 +11,7 @@
 #include "math/Frustum.h"
 #include "scene/Light.h"
 #include "scene/LightBox.h"
+#include <algorithm>
 
 using namespace LuxFlexShaders;
 
@@ -348,7 +349,8 @@ void cLuxFlexRenderer::Draw(cRendererCallbackFunctions* f, iPhysicsWorld* world)
 	f->SetProgram(NULL);
 	f->SetVertexBuffer(NULL);
 	f->SetTextureRange(NULL,0);
-	if(surface && (!PrepareSurface(f) || !PrepareBuffer(count,true)))
+	// A solver can also be created by the first emission after the map has loaded.
+	if(surface && (!PrepareSurface(f) || !ReserveParticles(settings.mlMaxParticles,true)))
 	{
 		Warning("FleX liquid surface initialization failed. Using debug spheres.\n");
 		mbSurfaceFailed = true;
@@ -388,16 +390,16 @@ void cLuxFlexRenderer::Draw(cRendererCallbackFunctions* f, iPhysicsWorld* world)
 				if(spot && !PrepareCaustics(f)) spot = NULL;
 				if(spot) zoom = mpCaustics->UpdateZoom(world,spot,SpotCoverage(spot,particles));
 			}
-			mpBuffer->UpdateData(eVertexElementFlag_Position | eVertexElementFlag_Texture1 |
-				eVertexElementFlag_Texture2 | eVertexElementFlag_Texture3,false);
+			mpBuffer->UpdateVertexPrefix(eVertexElementFlag_Position | eVertexElementFlag_Texture1 |
+				eVertexElementFlag_Texture2 | eVertexElementFlag_Texture3,count * 4);
 		}
 	}
 	if(!surface)
 	{
-		if(!mSpheres.mpProgram || !PrepareBuffer(count,false)) return;
+		if(!mSpheres.mpProgram || !ReserveParticles(settings.mlMaxParticles,false)) return;
 		float* center = mpBuffer->GetFloatArray(eVertexBufferElement_Position);
 		for(const auto& v : raw) WriteQuad(center,v);
-		mpBuffer->UpdateData(eVertexElementFlag_Position,false);
+		mpBuffer->UpdateVertexPrefix(eVertexElementFlag_Position,count * 4);
 	}
 	mpBuffer->SetElementNum(count * 6);
 
@@ -711,12 +713,11 @@ void cLuxFlexRenderer::DrawSurface(cRendererCallbackFunctions* f, const cFlexSet
 	}
 }
 
-bool cLuxFlexRenderer::PrepareBuffer(int count, bool axes)
+bool cLuxFlexRenderer::ReserveParticles(int capacity, bool axes)
 {
-	if(mpBuffer && mpBuffer->GetVertexNum() >= count * 4 && (!axes || mbHasAxes)) return true;
+	if(capacity < 1 || capacity > cFlexSettings::ParticleLimit) return false;
+	if(mpBuffer && mpBuffer->GetVertexNum() >= capacity * 4 && (!axes || mbHasAxes)) return true;
 
-	int capacity = 1;
-	while(capacity < count) capacity *= 2;
 	if(mpBuffer) hplDelete(mpBuffer);
 	mpBuffer = mpGfx->CreateVertexBuffer(eVertexBufferType_Hardware,eVertexBufferDrawType_Tri,
 		eVertexBufferUsageType_Stream,capacity * 4,capacity * 6);
@@ -734,13 +735,16 @@ bool cLuxFlexRenderer::PrepareBuffer(int count, bool axes)
 			mpBuffer->ResizeArray(e,capacity * 4 * 3);
 		}
 	}
+	// Quad corners and topology are immutable. Only centers and axes change per frame.
+	mpBuffer->ResizeArray(eVertexBufferElement_Texture0,capacity * 8);
+	mpBuffer->ResizeIndices(capacity * 6);
+	float* uv = mpBuffer->GetFloatArray(eVertexBufferElement_Texture0);
+	unsigned int* indices = mpBuffer->GetIndices();
+	const float corners[] = {-1,-1, -1,1, 1,1, 1,-1};
 	for(int i = 0; i < capacity; ++i)
 	{
-		mpBuffer->AddVertexVec3f(eVertexBufferElement_Texture0,cVector3f(-1,-1,0));
-		mpBuffer->AddVertexVec3f(eVertexBufferElement_Texture0,cVector3f(-1, 1,0));
-		mpBuffer->AddVertexVec3f(eVertexBufferElement_Texture0,cVector3f( 1, 1,0));
-		mpBuffer->AddVertexVec3f(eVertexBufferElement_Texture0,cVector3f( 1,-1,0));
-		for(int j : {0, 1, 2, 2, 3, 0}) mpBuffer->AddIndex(i * 4 + j);
+		uv = std::copy_n(corners,8,uv);
+		for(int j : {0, 1, 2, 2, 3, 0}) *indices++ = i * 4 + j;
 	}
 	if(mpBuffer->Compile(0)) return true;
 	hplDelete(mpBuffer);

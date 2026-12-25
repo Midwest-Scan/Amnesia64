@@ -55,6 +55,7 @@ public:
 	cLuxDebugRenderCallback();
 	~cLuxDebugRenderCallback();
 
+	cLuxFlexRenderer* GetFlexRenderer();
 	void OnPostSolidDraw(cRendererCallbackFunctions* apFunctions);
 
 	void OnPostTranslucentDraw(cRendererCallbackFunctions* apFunctions);
