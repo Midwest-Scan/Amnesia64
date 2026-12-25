@@ -551,6 +551,11 @@ namespace hpl {
 		mpCurrentSettings = apSettings;
 		mpCurrentRenderList = apSettings->mpRenderList;
 
+		// A frame can contain several viewports and nested reflection views.
+		// Do not carry their shadow bindings into a different view.
+		for(auto& pool : mvShadowMapData)
+			for(auto* map : pool) map->mbUsedInView = false;
+
 		mbSendFrameBufferToPostEffects = abSendFrameBufferToPostEffects;
 		mpCallbackList = apCallbackList;
 
@@ -780,6 +785,17 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+
+	iTexture* cRendererCallbackFunctions::GetCurrentShadowMap(iLight *apLight) const
+	{
+		if(!apLight) return NULL;
+		for(const auto& pool : mpRenderer->mvShadowMapData)
+			for(const auto* map : pool)
+				if(map->mbUsedInView && map->mpRenderedLight == apLight) return map->mpTexture;
+		return NULL;
+	}
+
+	//-----------------------------------------------------------------------
 
 	bool iRenderer::ShadowMapNeedsUpdate(iLight *apLight, cShadowMapData *apShadowData)
 	{

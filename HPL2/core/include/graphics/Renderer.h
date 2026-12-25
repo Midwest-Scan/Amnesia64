@@ -233,6 +233,10 @@ namespace hpl {
 		iTexture *mpTexture;
 		iFrameBuffer *mpBuffer;
 		int mlFrameCount;
+
+		// Track the actual contents separately from the shadow reuse cache.
+		iLight *mpRenderedLight = NULL;
+		bool mbUsedInView = false;
 		
 		cShadowMapLightCache mCache;
 	};
@@ -501,6 +505,12 @@ namespace hpl {
 
 		cRenderSettings* GetSettings(){ return mpRenderer->mpCurrentSettings;}
 		cFrustum* GetFrustum(){ return mpRenderer->mpCurrentFrustum;}
+		const cVector2l& GetRenderTargetSize(){ return mpRenderer->GetRenderTargetSize(); }
+		const cVector2l& GetRenderTargetPos(){ return mpRenderer->GetCurrentRenderTarget()->mvPos; }
+
+		// Borrowed comparison texture for the current view. Do not retain or
+		// change it. A culled light or a recycled shadow slot returns NULL.
+		iTexture* GetCurrentShadowMap(iLight *apLight) const;
 
 		inline void SetFlatProjection(const cVector2f &avSize=1,float afMin=-100,float afMax=100) { mpRenderer->SetFlatProjection(avSize, afMin,afMax); }
 		inline void SetFlatProjectionMinMax(const cVector3f &avMin,const cVector3f &avMax) { mpRenderer->SetFlatProjectionMinMax(avMin,avMax);}

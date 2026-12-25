@@ -1495,10 +1495,15 @@ namespace hpl {
         if(ShadowMapNeedsUpdate(pLight, pShadowData))
 		{
 			RenderShadowMap(pLight, pShadowData->mpBuffer);
+			pShadowData->mpRenderedLight = pLight;
 
 			//Reset to previous frame buffer
 			SetAccumulationBuffer();
 		}
+
+		// Occlusion-culled lights bypass mCache. Only expose a slot that
+		// still contains this light's depth, including valid cached draws.
+		pShadowData->mbUsedInView = pShadowData->mpRenderedLight == pLight;
 
 		//Set back G-buffer textures
 		for(int i=0; i<mlNumOfGBufferTextures; ++i) SetTexture(i, GetBufferTexture(i));

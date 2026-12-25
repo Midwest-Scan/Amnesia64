@@ -41,6 +41,8 @@ namespace flex {
 
 #define HPL_FLEX_DECLARE(name) decltype(&NvFlex##name) name = nullptr;
 		HPL_FLEX_FUNCTIONS(HPL_FLEX_DECLARE)
+		HPL_FLEX_DECLARE(GetSmoothParticles)
+		HPL_FLEX_DECLARE(GetAnisotropy)
 #undef HPL_FLEX_DECLARE
 
 		~cRuntime()
@@ -71,6 +73,9 @@ namespace flex {
 			HPL_FLEX_FUNCTIONS(HPL_FLEX_RESOLVE)
 #undef HPL_FLEX_RESOLVE
 #undef HPL_FLEX_FUNCTIONS
+			// Keep the solver usable if an older runtime lacks a rendering output.
+			GetSmoothParticles = Resolve<decltype(GetSmoothParticles)>("NvFlexGetSmoothParticles");
+			GetAnisotropy = Resolve<decltype(GetAnisotropy)>("NvFlexGetAnisotropy");
 			NvFlexInitDesc desc = {};
 			desc.computeType = eNvFlexCUDA;
 			mpLibrary = Init(NV_FLEX_VERSION, Report, &desc);

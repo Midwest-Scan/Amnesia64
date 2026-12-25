@@ -10,14 +10,36 @@ public:
 	explicit cLuxFlexRenderer(iLowLevelGraphics* apGfx);
 	~cLuxFlexRenderer();
 
-	void Draw(cRendererCallbackFunctions* apFunctions, const std::vector<cVector3f>& avParticles);
+	void Draw(cRendererCallbackFunctions* apFunctions, iPhysicsWorld* apWorld);
 
 private:
-	void CreateBuffer(iLowLevelGraphics* apGfx, int alCount);
+	// Embedded shaders bypass the resource manager. Each program owns its pair.
+	struct cProgram
+	{
+		~cProgram();
+		bool Create(iLowLevelGraphics* apGfx, const char* asName, const char* asVertex, const char* asFragment);
+		iGpuShader* mpVertex = NULL;
+		iGpuShader* mpFragment = NULL;
+		iGpuProgram* mpProgram = NULL;
+	};
 
-	iGpuShader* mpVertex;
-	iGpuShader* mpFragment;
-	iGpuProgram* mpProgram = NULL;
+	struct cTargets;
+	struct cCaustics;
+	bool PrepareSurface(cRendererCallbackFunctions* apFunctions);
+	bool PrepareCaustics(cRendererCallbackFunctions* apFunctions);
+	void DrawCaustics(cRendererCallbackFunctions* apFunctions, cLightSpot* apLight, float afZoom,
+		iFrameBuffer* apScene, const cVector2f& avOrigin);
+	void FilterDepth(cRendererCallbackFunctions* apFunctions, iFrameBuffer** apBuffers,
+		iTexture** apTextures, const cVector2f& avPixel, bool abLight);
+	void DrawSurface(cRendererCallbackFunctions* apFunctions, bool abReflections, cLightSpot* apLight, float afZoom);
+	bool PrepareBuffer(int alCount, bool abAxes);
+
+	iLowLevelGraphics* mpGfx;
+	cProgram mSpheres, mEllipsoids, mFilter, mComposite;
+	cTargets* mpTargets = NULL;
+	cCaustics* mpCaustics = NULL;
+	bool mbCausticsFailed = false;
 	iVertexBuffer* mpBuffer = NULL;
-	int mlRadius = -1;
+	bool mbHasAxes = false;
+	bool mbSurfaceFailed = false;
 };

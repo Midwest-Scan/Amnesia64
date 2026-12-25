@@ -37,6 +37,12 @@ namespace hpl {
 		int mlMaxParticles = DefaultMaxParticles;
 		float mfStaticFriction = 0.4f;
 		float mfDynamicFriction = 0.4f;
+		bool mbSurfaceRendering = true;
+		bool mbScreenSpaceReflections = true;
+		bool mbCaustics = true;
+		// These solver outputs only affect rendering. Zero disables each independently.
+		float mfSmoothing = 1.0f;
+		float mfAnisotropyScale = 1.25f;
 	};
 
 	enum eCollideShapeType

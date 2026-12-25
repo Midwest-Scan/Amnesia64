@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+// Compiled into Lux so the optional FleX renderer needs no installed shader files.
+// All distances are in metres, with positive view depth along -Z.
+namespace LuxFlexShaders
+{
+static const char* SphereVS = R"glsl(#version 120
+uniform float radius;
+varying vec3 center, eyePoint;
+void main()
+{
+	center = (gl_ModelViewMatrix * gl_Vertex).xyz;
+	// Project a conservative bound, including spheres at the screen edges.
+	vec2 extent = radius * (abs(center.xy) - center.z) / max(-center.z - radius, 0.001);
+	eyePoint = center + vec3(gl_MultiTexCoord0.xy * extent, 0.0);
+	gl_Position = gl_ProjectionMatrix * vec4(eyePoint, 1.0);
+}
+)glsl";
+static const char* SphereFS = R"glsl(#version 120
+uniform float radius;
+varying vec3 center, eyePoint;
+void main()
+{
+	// Intersect the view ray with the sphere and write actual surface depth.
+	vec3 ray = normalize(eyePoint);
+	vec3 offset = dot(ray, center) * ray - center;
+	float d = radius * radius - dot(offset, offset);
+	if (d < 0.0) discard;
+	vec3 n = (offset - ray * sqrt(d)) / radius;
+	vec4 hit = gl_ProjectionMatrix * vec4(center + radius * n, 1.0);
+	if (hit.z < -hit.w) discard;
+	gl_FragDepth = 0.5 * (hit.z / hit.w + 1.0);
+
+	vec3 light = normalize(vec3(-0.4, 0.8, 0.6));
+	float diffuse = max(dot(n, light), 0.0);
+	float highlight = pow(max(dot(n, normalize(light - ray)), 0.0), 48.0);
+	vec3 color = mix(vec3(0.02, 0.16, 0.34), vec3(0.12, 0.77, 0.95), diffuse);
+	gl_FragColor = vec4(color + 0.7 * highlight, 1.0);
+}
+)glsl";
+
+static const char* EllipsoidVS = R"glsl(#version 120
+uniform float spacing;
+varying vec3 ray, localOrigin, rowX, rowY, rowZ;
+varying float density;
+
+void main()
+{
+	vec3 center = (gl_ModelViewMatrix * gl_Vertex).xyz;
+	vec3 x = mat3(gl_ModelViewMatrix) * gl_MultiTexCoord1.xyz;
+	vec3 y = mat3(gl_ModelViewMatrix) * gl_MultiTexCoord2.xyz;
+	vec3 z = mat3(gl_ModelViewMatrix) * gl_MultiTexCoord3.xyz;
+	vec3 lengths = vec3(dot(x,x), dot(y,y), dot(z,z));
+
+	// The FleX axes are orthogonal. Their reciprocal basis maps the
+	// ellipsoid into a unit sphere, preserving distance along the view ray.
+	rowX = x / lengths.x;
+	rowY = y / lengths.y;
+	rowZ = z / lengths.z;
+	localOrigin = -vec3(dot(rowX,center), dot(rowY,center), dot(rowZ,center));
+
+	// Normalize the integrated chord by the volume represented per sample.
+	float volume = 4.1887902 * sqrt(lengths.x * lengths.y * lengths.z);
+	density = spacing * spacing * spacing / volume;
+
+	// Project the enclosing box, including particles crossing the near plane.
+	vec3 extent = sqrt(x*x + y*y + z*z);
+	float nearZ = gl_ProjectionMatrix[3][2] / (gl_ProjectionMatrix[2][2] - 1.0);
+	vec2 edge = center.xy + gl_MultiTexCoord0.xy * extent.xy;
+	vec2 depth = max(vec2(nearZ), -center.z - sign(gl_MultiTexCoord0.xy * edge) * extent.z);
+	ray = vec3(edge / depth, -1.0);
+	gl_Position = vec4(ray.xy * vec2(gl_ProjectionMatrix[0][0], gl_ProjectionMatrix[1][1]), 0.0, 1.0);
+	if(-center.z + extent.z <= nearZ) gl_Position = vec4(2.0,2.0,2.0,1.0);
+}
+)glsl";
+
+static const char* EllipsoidFS = R"glsl(#version 120
+uniform sampler2D opaqueDepth;
+uniform vec2 pixel;
+uniform bool thicknessPass, lightPass;
+varying vec3 ray, localOrigin, rowX, rowY, rowZ;
+varying float density;
+
+void main()
+{
+	vec3 dir = vec3(dot(rowX,ray), dot(rowY,ray), dot(rowZ,ray));
+	float invLength2 = 1.0 / dot(dir,dir);
+	float mid = -dot(dir,localOrigin) * invLength2;
+	vec3 closest = localOrigin + dir * mid;
+	float d = 1.0 - dot(closest,closest);
+	if(d <= 0.0) discard;
+
+	float halfDepth = sqrt(d * invLength2);
+	float front = mid - halfDepth;
+	float a = gl_ProjectionMatrix[2][2];
+	float b = gl_ProjectionMatrix[3][2];
+	float solid = lightPass ? 1e5 : b / (2.0 * texture2D(opaqueDepth,gl_FragCoord.xy * pixel).r - 1.0 + a);
+	if(front <= b / (a - 1.0) || front >= solid) discard;
+
+	// First pass retains the nearest surface in a private depth buffer.
+	// The additive pass sums only the portion in front of opaque geometry.
+	gl_FragDepth = 0.5 * (1.0 - a + b / front);
+	float chord = min(2.0 * halfDepth, solid - front) * length(ray);
+	gl_FragColor = vec4(thicknessPass ? density * chord : 1.0 / front);
+}
+)glsl";
+
+static const char* ScreenVS = R"glsl(#version 120
+void main()
+{
+	gl_Position = gl_Vertex;
+}
+)glsl";
+
+static const char* FilterFS = R"glsl(#version 120
+uniform sampler2D surface;
+uniform vec2 pixel, direction;
+uniform float scale;
+uniform bool lightPass;
+
+void main()
+{
+	vec2 uv = gl_FragCoord.xy * pixel;
+	float center = texture2D(surface,uv).r;
+	if(center <= 0.0)
+	{
+		gl_FragColor = vec4(0.0);
+		return;
+	}
+
+	// Separable bilateral filter. A fixed world-space radius shrinks with
+	// distance. Allow a steeper depth slope at grazing angles.
+	float z = 1.0 / center;
+	float radius = clamp(scale * gl_ProjectionMatrix[1][1] * 0.5 / (pixel.y * z), 2.0, 35.0);
+	float sum = 0.0, weights = 1.0;
+	float first = 0.0, second = 0.0, moment = 0.0;
+	for(int i = -14; i <= 14; ++i)
+	{
+		if(i == 0) continue;
+		// Only sample texel centres. Interpolating across a zero (empty)
+		// texel invents a surface behind the silhouette.
+		float offset = lightPass ? float(i) : sign(float(i)) * floor(1.45 * abs(float(i)) + 0.5);
+		float x = offset / radius;
+		vec2 tap = (gl_FragCoord.xy + direction * offset) * pixel;
+		if(any(lessThan(tap,vec2(0.0))) || any(greaterThan(tap,vec2(1.0)))) continue;
+		float value = texture2D(surface,tap).r;
+		if(value <= 0.0) continue;
+		float limit = 0.12 + min(1.4, abs(x) * scale * min(16.0,2.0 + z * 2.0));
+		if(lightPass) limit = 0.12 + 0.15 * abs(x);
+		float dz = abs(value - center) * z / value;
+		float weight = exp(-2.8 * x*x) * (1.0 - smoothstep(0.45 * limit, limit, dz));
+		float delta = (value - center) * weight;
+		sum += delta;
+		weights += weight;
+		first += weight * offset;
+		second += weight * offset * offset;
+		moment += delta * offset;
+	}
+	// A truncated kernel shifts the apparent depth inward along a slope.
+	// Evaluate its local line at the centre to keep grazing rims continuous.
+	float mean = sum / weights;
+	float slope = (moment - mean * first) / max(1.0,second - first * first / weights);
+	gl_FragColor = vec4(center + mean - slope * first / weights);
+}
+)glsl";
+
+static const char* CompositeFS = R"glsl(#version 120
+uniform sampler2D scene, opaqueDepth, surface, thickness;
+uniform vec2 pixel, viewportOrigin;
+uniform bool reflections;
+uniform vec4 lightPosition, lightColor;
+uniform vec3 roomCenter, roomHalfSize, roomLight;
+
+float sceneDepth(vec2 uv)
+{
+	float z = texture2D(opaqueDepth,uv).r;
+	return gl_ProjectionMatrix[3][2] / (2.0 * z - 1.0 + gl_ProjectionMatrix[2][2]);
+}
+
+vec2 projection()
+{
+	return vec2(gl_ProjectionMatrix[0][0],gl_ProjectionMatrix[1][1]);
+}
+
+vec2 project(vec3 p)
+{
+	return 0.5 - 0.5 * p.xy * projection() / p.z;
+}
+
+bool outside(vec2 uv)
+{
+	return any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0)));
+}
+
+// Fit a plane to reciprocal depth, which is linear in screen coordinates.
+// Center the least-squares fit on the surviving samples so silhouettes and
+// particles clipped by a solid don't pull the slope toward the background.
+vec3 surfaceNormal(vec2 uv, vec3 p, float invZ, out float coverage, out float confidence)
+{
+	vec2 sum = vec2(0.0), rhs = vec2(0.0), squares = vec2(0.0);
+	float weight = 0.0, xy = 0.0, height = 0.0;
+	float expected = 0.0, covered = 0.0, area = 0.0;
+	float falloff = mix(0.24,0.10,smoothstep(1.6,4.0,0.006 * projection().y * invZ / pixel.y));
+	for(int y = -3; y <= 3; ++y)
+	for(int x = -3; x <= 3; ++x)
+	{
+		vec2 offset = vec2(x,y);
+		// Integer offsets 0, 1, 3, 6 keep the centre dense and avoid
+		// interpolating with missing depth at the waterline.
+		vec2 du = 0.5 * offset * (abs(offset) + 1.0);
+		vec2 tap = uv + pixel * du;
+		if(outside(tap)) continue;
+		float kernel = exp(-falloff * dot(offset,offset));
+		expected += kernel;
+		// Reuse the innermost 3x3 taps for a tent-filtered coverage mask.
+		vec2 tent = max(vec2(0.0),2.0 - abs(offset));
+		float local = tent.x * tent.y;
+		area += local;
+		float value = texture2D(surface,tap).r;
+		if(value <= 0.0) continue;
+		float d = value - invZ;
+		float limit = 0.18 + length(du) * min(0.21,0.017 * p.z * p.z);
+		float valid = 1.0 - smoothstep(0.65 * limit,limit,abs(d * p.z) / value);
+		float w = kernel * valid;
+		covered += local * valid;
+		sum += w * du;
+		weight += w;
+		squares += w * du * du;
+		xy += w * du.x * du.y;
+		rhs += w * du * d;
+		height += w * d;
+	}
+
+	coverage = covered / area;
+	confidence = smoothstep(0.50,0.94,weight / expected);
+	// Regularize the fit for tiny, isolated droplets.
+	squares += vec2(0.001) - sum * sum / weight;
+	xy -= sum.x * sum.y / weight;
+	rhs -= sum * height / weight;
+	vec2 slope = (squares.yx * rhs - xy * rhs.yx) / max(1e-6,squares.x * squares.y - xy * xy);
+	vec2 scale = 2.0 * pixel / projection();
+	return normalize(cross(vec3(scale.x,0,0) - p * slope.x, vec3(0,scale.y,0) - p * slope.y));
+}
+
+// Intersect a reflected view ray with the original opaque depth. Reject
+// discontinuities and fade unreliable edge hits into the environment.
+vec4 traceReflection(vec3 origin, vec3 dir)
+{
+	float last = 0.0;
+	for(int i = 0; i < 38; ++i)
+	{
+		float k = float(i);
+		float distance = 0.055 + 0.038 * k + 0.0065 * k * k;
+		vec3 p = origin + dir * distance;
+		if(p.z >= -0.05) break;
+		vec2 uv = project(p);
+		if(outside(uv)) break;
+		float delta = -p.z - sceneDepth(uv);
+		if(delta > 0.0)
+		{
+			if(delta > 0.45 || i == 0) break;
+			float lo = last, hi = distance;
+			for(int j = 0; j < 5; ++j)
+			{
+				float mid = 0.5 * (lo + hi);
+				vec3 q = origin + dir * mid;
+				if(-q.z > sceneDepth(project(q))) hi = mid;
+				else lo = mid;
+			}
+			vec3 hit = origin + dir * hi;
+			uv = project(hit);
+			vec2 edge = min(uv,1.0 - uv);
+			float fade = smoothstep(0.01,0.105,min(edge.x,edge.y)) *
+				(1.0 - smoothstep(0.02,0.16,abs(-hit.z - sceneDepth(uv))));
+			return vec4(texture2D(scene,uv).rgb,fade);
+		}
+		last = distance;
+	}
+	return vec4(0.0);
+}
+
+float opticalDepth(vec2 uv, float invZ)
+{
+	// Average over a fraction of a particle. This prevents individual
+	// ellipsoid chords from showing up in refraction on shallow sheets.
+	vec2 stepUV = pixel * clamp(0.008 * projection().y * invZ / pixel.y,1.0,4.0);
+	float sum = 0.0;
+	for(int y = -2; y <= 2; ++y)
+	for(int x = -2; x <= 2; ++x)
+	{
+		float weight = (3.0 - abs(float(x))) * (3.0 - abs(float(y)));
+		sum += weight * texture2D(thickness,uv + vec2(x,y) * stepUV).r;
+	}
+	return sum / 81.0;
+}
+
+void main()
+{
+	vec2 uv = (gl_FragCoord.xy - viewportOrigin) * pixel;
+	float invZ = texture2D(surface,uv).r;
+	if(invZ <= 0.0) discard;
+	float z = 1.0 / invZ;
+	float gap = sceneDepth(uv) - z;
+	if(gap <= 0.0) discard;
+	vec3 p = vec3((2.0 * uv - 1.0) / projection(),-1.0) * z;
+	vec3 view = normalize(p);
+	float coverage, confidence;
+	vec3 normal = surfaceNormal(uv,p,invZ,coverage,confidence);
+	if(dot(normal,view) > 0.0) normal = -normal;
+	vec3 ray = reflect(view,normal);
+	vec3 worldRay = ray * mat3(gl_ModelViewMatrix);
+	vec3 worldNormal = normal * mat3(gl_ModelViewMatrix);
+	float fresnel = 0.09 + 0.91 * pow(1.0 - clamp(dot(normal,-view),0.0,1.0),3.4);
+
+	// Refract through the estimated thickness, rejecting foreground objects.
+	float t = opticalDepth(uv,invZ);
+	vec3 bent = p + min(0.73 * t,0.8) * refract(view,normal,0.75);
+	vec2 through = bent.z < 0.0 ? project(bent) : uv;
+
+	// Ease the displacement toward each edge independently. Keep the
+	// sample at least half a texel inside the visible scene.
+	vec2 offset = through - uv;
+	vec2 room = mix(uv,1.0 - uv,step(vec2(0.0),offset)) - 0.5 * pixel;
+	through = uv + offset * smoothstep(vec2(0.0),max(8.0 * pixel,4.0 * abs(offset)),room);
+	through = mix(uv,through,coverage * smoothstep(0.0,0.07,sceneDepth(through) - z));
+	if(sceneDepth(through) < z) through = uv;
+	vec3 background = texture2D(scene,uv).rgb;
+	vec3 transmitted = texture2D(scene,through).rgb;
+	vec3 transmittance = exp(-vec3(1.55,0.62,0.42) * t);
+
+	// Use the room light within its bounds, falling back to an estimate
+	// from the lit scene outside the box. Unlit water should stay dark.
+	vec3 worldPosition = (gl_ModelViewMatrixInverse * vec4(p,1.0)).xyz;
+	float luminance = dot(transmitted,vec3(0.30,0.59,0.11));
+	vec3 ambient = vec3(smoothstep(0.0,0.28,luminance));
+	if(all(lessThan(abs(worldPosition - roomCenter),roomHalfSize)))
+		ambient = clamp(roomLight,0.0,1.0);
+	vec3 color = mix(vec3(0.073,0.236,0.283) * ambient,transmitted,transmittance);
+	vec3 environment = mix(vec3(0.105,0.115,0.125),vec3(0.40,0.435,0.48),
+		smoothstep(-0.3,0.85,worldRay.y)) * ambient;
+	vec4 reflection = vec4(0.0);
+	// A one-sided normal fit near the silhouette is too uncertain for a
+	// sharp reflected ray. Let the environment take over smoothly there.
+	if(reflections && confidence > 0.0) reflection = traceReflection(p + normal * 0.018,ray);
+	color = mix(color,mix(environment,reflection.rgb,reflection.a * confidence),fresnel);
+
+	float sky = clamp(dot(worldRay,normalize(vec3(-0.34,1.0,0.28))),0.0,1.0);
+	color += ambient * (vec3(0.020,0.042,0.049) * max(0.0,worldNormal.y) +
+		vec3(0.56,0.53,0.48) * confidence * (pow(sky,115.0) + 0.28 * pow(sky,24.0)));
+	if(lightPosition.w > 0.0)
+	{
+		vec3 light = lightPosition.xyz - p;
+		float dist = max(length(light),0.001);
+		float falloff = max(0.0,1.0 - dist / lightPosition.w);
+		float highlight = pow(clamp(dot(ray,light / dist),0.0,1.0),96.0);
+		color += lightColor.rgb * lightColor.a * highlight * falloff * falloff * confidence;
+	}
+
+	// Fade intersections over roughly one projected pixel of depth.
+	coverage *= smoothstep(0.0, min(0.015,2.0 * z * pixel.y / projection().y), gap);
+	gl_FragColor = vec4(mix(background,color,coverage * smoothstep(0.0,0.04,t)),1.0);
+	gl_FragDepth = 0.5 * (1.0 - gl_ProjectionMatrix[2][2] + gl_ProjectionMatrix[3][2] / z);
+}
+)glsl";
+}

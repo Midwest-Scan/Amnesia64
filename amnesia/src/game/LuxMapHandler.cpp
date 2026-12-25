@@ -125,11 +125,11 @@ void cLuxDebugRenderCallback::OnPostSolidDraw(cRendererCallbackFunctions* apFunc
 	cLuxMap* pMap = gpBase->mpMapHandler->GetCurrentMap();
 	if(pMap && pMap->GetPhysicsWorld())
 	{
-		const auto& vParticles = pMap->GetPhysicsWorld()->GetFlexParticles();
-		if(!vParticles.empty())
+		iPhysicsWorld* pWorld = pMap->GetPhysicsWorld();
+		if(!apFunctions->GetSettings()->mbIsReflection && !pWorld->GetFlexParticles().empty())
 		{
 			if(!mpFlexRenderer) mpFlexRenderer = hplNew(cLuxFlexRenderer, (apFunctions->GetLowLevelGfx()));
-			mpFlexRenderer->Draw(apFunctions, vParticles);
+			mpFlexRenderer->Draw(apFunctions, pWorld);
 		}
 
 		apFunctions->SetMatrix(NULL);

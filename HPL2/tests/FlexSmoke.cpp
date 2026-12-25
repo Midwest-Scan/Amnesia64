@@ -143,6 +143,90 @@ namespace
 		Check(world.SetFlexSettings(defaults), "Could not restore world defaults");
 	}
 
+	void CheckSurfaceSamples(const std::vector<cFlexSurfaceParticle>& surface, const std::vector<cVector3f>& raw,
+		bool smoothing, bool anisotropy)
+	{
+		Check(!raw.empty() && surface.size() == raw.size(), "Surface omitted fluid or included rigid particles");
+		bool displaced = false, stretched = false;
+		for(size_t i = 0; i < raw.size(); ++i)
+		{
+			const float shift = (surface[i].mvPosition - raw[i]).Length();
+			Check(shift < 0.15f, "Nonfinite or unrelated smoothed position");
+			if(!smoothing) Check(shift == 0, "Disabled smoothing moved a particle");
+			if(shift > 0.001f) displaced = true;
+			const auto& axes = surface[i].mvAxes;
+			for(int j = 0; j < 3; ++j)
+			{
+				const float radius = axes[j].Length();
+				Check(radius > 0.01f && radius < 0.11f, "Invalid fluid semi-axis length");
+				if(std::abs(radius - axes[0].Length()) > 0.001f) stretched = true;
+				for(int k = 0; k < j; ++k)
+					Check(std::abs(cMath::Vector3Dot(axes[j], axes[k])) < 0.002f * radius * axes[k].Length(),
+						"Non-orthogonal fluid axes");
+			}
+		}
+		Check(displaced == smoothing, "Unexpected native smoothing result");
+		Check(stretched == anisotropy, "Unexpected native anisotropy result");
+	}
+
+	void CheckSurface(cPhysicsWorldNewton& world)
+	{
+		const auto defaults = world.GetFlexSettings();
+		Check(defaults.mbSurfaceRendering && defaults.mbScreenSpaceReflections && defaults.mbCaustics &&
+			defaults.mfSmoothing > 0 && defaults.mfAnisotropyScale > 0, "Surface outputs disabled by default");
+		for(float invalid : {-1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
+		{
+			auto settings = defaults;
+			settings.mfSmoothing = invalid;
+			Check(!world.SetFlexSettings(settings), "Invalid smoothing accepted");
+			settings = defaults;
+			settings.mfAnisotropyScale = invalid;
+			Check(!world.SetFlexSettings(settings), "Invalid anisotropy accepted");
+		}
+		auto settings = defaults;
+		settings.mfSmoothing = 1.1f;
+		Check(!world.SetFlexSettings(settings), "Excess smoothing accepted");
+		Check(world.GetFlexSurfaceParticles().empty(), "Surface before emission");
+		Check(world.EmitFlexFluid(cVector3f(0, 4, 0), 0, 10), "Could not emit surface test block");
+		CheckSurfaceSamples(world.GetFlexSurfaceParticles(), world.GetFlexParticles(), false, false);
+
+		// Append between the solver update and the first readback. The new
+		// particle has no GPU smoothing or axes until the next update.
+		world.Update(1.0f / 60);
+		const cVector3f extra(3, 4, 0);
+		Check(world.EmitFlexFluid(extra, 0, 1), "Could not append a surface particle");
+		const auto& surface = world.GetFlexSurfaceParticles();
+		Check(surface.size() == 1001 && surface.back().mvPosition == extra, "Missing unsolved surface particle");
+		CheckSurfaceSamples(surface, world.GetFlexParticles(), true, true);
+		CheckSurfaceSamples(world.GetFlexSurfaceParticles(), world.GetFlexParticles(), true, true);
+
+		// Change visualization while the same solver is live. Read raw data
+		// first, as the game does when deciding whether to draw the fluid.
+		settings = defaults;
+		settings.mbScreenSpaceReflections = false;
+		for(int mask = 0; mask < 4; ++mask)
+		{
+			settings.mbCaustics = (mask & 1) != 0;
+			settings.mfSmoothing = (mask & 1) ? 0.75f : 0;
+			settings.mfAnisotropyScale = (mask & 2) ? defaults.mfAnisotropyScale : 0;
+			Check(world.SetFlexSettings(settings), "Could not change fluid render outputs");
+			Check(world.GetFlexSettings().mbCaustics == settings.mbCaustics &&
+				!world.GetFlexSettings().mbScreenSpaceReflections, "Caustics and SSR settings must be independent");
+			Step(world, 1, 1001);
+			CheckSurfaceSamples(world.GetFlexSurfaceParticles(), world.GetFlexParticles(),
+				settings.mfSmoothing > 0, settings.mfAnisotropyScale > 0);
+		}
+		settings.mbSurfaceRendering = false;
+		Check(world.SetFlexSettings(settings), "Could not switch to debug spheres");
+		Step(world, 1, 1001);
+		Check(world.GetFlexSurfaceParticles().empty(), "Disabled surface retained particles");
+		Check(world.SetFlexSettings(defaults), "Could not restore surface settings");
+		Step(world, 1, 1001);
+		CheckSurfaceSamples(world.GetFlexSurfaceParticles(), world.GetFlexParticles(), true, true);
+		world.ClearFlexParticles();
+		Check(world.GetFlexSurfaceParticles().empty(), "Stale surface after clear");
+	}
+
 	void CheckRigids(cPhysicsWorldNewton& world)
 	{
 		auto solver = iFlexWorld::Create(world.GetFlexSettings().mlMaxParticles);
@@ -191,7 +275,8 @@ namespace
 			motion.mvLinearVelocity.SqrLength() == 0 && motion.mvAngularVelocity.SqrLength() == 0,
 			"Restoring a thrown rigid kept stale motion");
 		step(12);
-		Check(solver->GetParticles().empty(), "Rigid samples escaped into fluid renderer");
+		Check(solver->GetParticles().empty() && solver->GetSurfaceParticles().empty(),
+			"Rigid samples escaped into fluid renderer");
 		Check(solver->GetRigidTransform(second, pose), "Missing second rigid");
 		Check(std::abs(pose.m[0][2] - b.m[0][2]) < 0.005f &&
 			std::abs(pose.GetTranslation().x - 2) < 0.005f &&
@@ -202,9 +287,12 @@ namespace
 		Check(!solver->GetRigidTransform(first, pose), "Removed handle is still valid");
 		Check(!solver->GetRigidMotion(first, motion) && !solver->SetRigidVelocity(first, 0, 0),
 			"Removed handle accepted a grab command");
-		Check(solver->Emit(0, 0, 1), "Could not emit alongside rigids");
+		Check(solver->Emit(cVector3f(0, 5, 0), 0, 6), "Could not emit alongside rigids");
 		step(1);
+		Check(solver->GetParticles().size() == 216, "Mixed solver did not isolate the fluid prefix");
+		CheckSurfaceSamples(solver->GetSurfaceParticles(), solver->GetParticles(), true, true);
 		solver->ClearFluid();
+		Check(solver->GetSurfaceParticles().empty(), "Cleared fluid survived alongside a rigid");
 		step(1);
 		Check(solver->GetParticles().empty() && solver->GetRigidTransform(second, pose)
 			&& pose.GetTranslation().y < y - 0.04f, "Deletion or clear lost rigid momentum");
@@ -214,6 +302,8 @@ namespace
 		// A single fluid particle should rest on the rigid, then fall when it is removed.
 		const cVector3f probe = cMath::MatrixMul(pose, cVector3f(4*s, 0.7f, 0));
 		Check(solver->Emit(probe, 0, 1), "Cannot emit after clearing");
+		const auto& fresh = solver->GetSurfaceParticles();
+		Check(fresh.size() == 1 && fresh[0].mvPosition == probe, "Re-emission reused stale surface data");
 		step(60);
 		Check(solver->GetParticles()[0].y > 1.20f, "Fluid failed to collide with rigid");
 		solver->RemoveRigid(second);
@@ -291,6 +381,7 @@ namespace
 			"Accepted nonfinite velocity");
 		iPhysicsBody* floor = CreateFloor(world);
 		CheckCapacity(world);
+		CheckSurface(world);
 		CheckRigids(world);
 		iPhysicsBody* box = world.CreateBody("Lift", world.CreateBoxShape(cVector3f(1, 0.5f, 1), nullptr));
 		box->SetPosition(cVector3f(0, 2, 0));

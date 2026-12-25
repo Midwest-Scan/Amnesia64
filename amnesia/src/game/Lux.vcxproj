@@ -343,6 +343,8 @@
     <ClInclude Include="LuxMap.h" />
     <ClInclude Include="LuxMapHandler.h" />
     <ClInclude Include="LuxFlexRenderer.h" />
+    <ClInclude Include="LuxFlexCaustics.h" />
+    <ClInclude Include="LuxFlexShaders.h" />
     <ClInclude Include="LuxMapHelper.h" />
     <ClInclude Include="LuxMessageHandler.h" />
     <ClInclude Include="LuxMusicHandler.h" />

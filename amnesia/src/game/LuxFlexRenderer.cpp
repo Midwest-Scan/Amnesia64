@@ -1,133 +1,666 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "LuxFlexRenderer.h"
+#include "LuxFlexShaders.h"
+#include "LuxFlexCaustics.h"
+#include "graphics/RendererDeferred.h"
+#include "scene/LightSpot.h"
+#include "graphics/FrameBuffer.h"
+#include "graphics/RenderList.h"
+#include "math/BoundingVolume.h"
+#include "math/Frustum.h"
+#include "scene/Light.h"
+#include "scene/LightBox.h"
 
-// Draw the solver's world-space positions as a single batch of sphere impostors.
-// Only the centers change each frame. Keep shader ownership local since these
-// strings do not pass through the resource manager.
-cLuxFlexRenderer::cLuxFlexRenderer(iLowLevelGraphics* apGfx)
+using namespace LuxFlexShaders;
+
+cLuxFlexRenderer::cProgram::~cProgram()
 {
-	static const char* vertex = R"glsl(#version 120
-uniform float radius;
-varying vec3 center, eyePoint;
-void main()
-{
-	center = (gl_ModelViewMatrix * gl_Vertex).xyz;
-	// Project a conservative bound, including spheres at the screen edges.
-	vec2 extent = radius * (abs(center.xy) - center.z) / max(-center.z - radius, 0.001);
-	eyePoint = center + vec3(gl_MultiTexCoord0.xy * extent, 0.0);
-	gl_Position = gl_ProjectionMatrix * vec4(eyePoint, 1.0);
-}
-)glsl";
-	static const char* fragment = R"glsl(#version 120
-uniform float radius;
-varying vec3 center, eyePoint;
-void main()
-{
-	// Intersect the view ray with the sphere and write actual surface depth.
-	vec3 ray = normalize(eyePoint);
-	vec3 offset = dot(ray, center) * ray - center;
-	float d = radius * radius - dot(offset, offset);
-	if (d < 0.0) discard;
-	vec3 n = (offset - ray * sqrt(d)) / radius;
-	vec4 hit = gl_ProjectionMatrix * vec4(center + radius * n, 1.0);
-	if (hit.z < -hit.w) discard;
-	gl_FragDepth = 0.5 * (hit.z / hit.w + 1.0);
-
-	vec3 light = normalize(vec3(-0.4, 0.8, 0.6));
-	float diffuse = max(dot(n, light), 0.0);
-	float highlight = pow(max(dot(n, normalize(light - ray)), 0.0), 48.0);
-	vec3 color = mix(vec3(0.02, 0.16, 0.34), vec3(0.12, 0.77, 0.95), diffuse);
-	gl_FragColor = vec4(color + 0.7 * highlight, 1.0);
-}
-)glsl";
-
-	mpVertex = apGfx->CreateGpuShader("FlexSphereVS", eGpuShaderType_Vertex);
-	mpFragment = apGfx->CreateGpuShader("FlexSphereFS", eGpuShaderType_Fragment);
-	if(!mpVertex || !mpFragment || !mpVertex->CreateFromString(vertex) || !mpFragment->CreateFromString(fragment))
-	{
-		Warning("FleX particle shader compilation failed.\n");
-		return;
-	}
-
-	mpProgram = apGfx->CreateGpuProgram("FlexSphere");
-	if(!mpProgram) return;
-	mpProgram->SetAutoDestroyShaders(false);
-	mpProgram->SetShader(eGpuShaderType_Vertex, mpVertex);
-	mpProgram->SetShader(eGpuShaderType_Fragment, mpFragment);
-	if(mpProgram->Link()) mlRadius = mpProgram->GetVariableId("radius");
-	if(mlRadius < 0) Warning("FleX sphere program is unavailable.\n");
-}
-
-cLuxFlexRenderer::~cLuxFlexRenderer()
-{
-	if(mpBuffer) hplDelete(mpBuffer);
 	if(mpProgram) hplDelete(mpProgram);
 	if(mpVertex) hplDelete(mpVertex);
 	if(mpFragment) hplDelete(mpFragment);
 }
 
-void cLuxFlexRenderer::Draw(cRendererCallbackFunctions* apFunctions, const std::vector<cVector3f>& avParticles)
+bool cLuxFlexRenderer::cProgram::Create(iLowLevelGraphics* apGfx, const char* asName,
+	const char* asVertex, const char* asFragment)
 {
-	if(mlRadius < 0 || avParticles.empty()) return;
-	const int lCount = (int)avParticles.size();
-	if(!mpBuffer || lCount * 4 > mpBuffer->GetVertexNum())
-		CreateBuffer(apFunctions->GetLowLevelGfx(), lCount);
-	if(!mpBuffer) return;
+	mpVertex = apGfx->CreateGpuShader(tString(asName) + "VS", eGpuShaderType_Vertex);
+	mpFragment = apGfx->CreateGpuShader(tString(asName) + "FS", eGpuShaderType_Fragment);
+	if(!mpVertex || !mpFragment || !mpVertex->CreateFromString(asVertex) || !mpFragment->CreateFromString(asFragment))
+		return false;
 
-	float* p = mpBuffer->GetFloatArray(eVertexBufferElement_Position);
-	for(const cVector3f& v : avParticles)
-		for(int j = 0; j < 4; ++j)
-		{
-			*p++ = v.x;
-			*p++ = v.y;
-			*p++ = v.z;
-		}
-	mpBuffer->UpdateData(eVertexElementFlag_Position, false);
-	mpBuffer->SetElementNum(lCount * 6);
-
-	apFunctions->SetNormalFrustumProjection();
-	apFunctions->SetMatrix(NULL);
-	apFunctions->SetDepthTest(true);
-	apFunctions->SetDepthTestFunc(eDepthTestFunc_LessOrEqual);
-	apFunctions->SetDepthWrite(true);
-	apFunctions->SetChannelMode(eMaterialChannelMode_RGBA);
-	apFunctions->SetAlphaMode(eMaterialAlphaMode_Solid);
-	apFunctions->SetBlendMode(eMaterialBlendMode_None);
-	const bool bRestoreCull = apFunctions->SetCullActive(false);
-	apFunctions->SetProgram(mpProgram);
-	mpProgram->SetFloat(mlRadius, 0.52f * iPhysicsWorld::FlexSpacing);
-	apFunctions->SetVertexBuffer(mpBuffer);
-	apFunctions->DrawCurrent();
-	apFunctions->SetVertexBuffer(NULL);
-	apFunctions->SetProgram(NULL);
-	if(bRestoreCull) apFunctions->SetCullActive(true);
+	mpProgram = apGfx->CreateGpuProgram(asName);
+	if(!mpProgram) return false;
+	mpProgram->SetAutoDestroyShaders(false);
+	mpProgram->SetShader(eGpuShaderType_Vertex, mpVertex);
+	mpProgram->SetShader(eGpuShaderType_Fragment, mpFragment);
+	if(mpProgram->Link()) return true;
+	hplDelete(mpProgram);
+	mpProgram = NULL;
+	return false;
 }
 
-void cLuxFlexRenderer::CreateBuffer(iLowLevelGraphics* apGfx, int alCount)
+// Private render targets. Never sample the active scene color or share its
+// depth attachment while reconstructing the surface.
+struct cLuxFlexRenderer::cTargets
 {
-	int lCapacity = 1;
-	while(lCapacity < alCount) lCapacity *= 2;
-	if(mpBuffer) hplDelete(mpBuffer);
-	mpBuffer = apGfx->CreateVertexBuffer(eVertexBufferType_Hardware, eVertexBufferDrawType_Tri,
-										 eVertexBufferUsageType_Stream, lCapacity * 4, lCapacity * 6);
-	if(!mpBuffer) return;
-	mpBuffer->CreateElementArray(eVertexBufferElement_Position, eVertexBufferElementFormat_Float, 3);
-	mpBuffer->CreateElementArray(eVertexBufferElement_Texture0, eVertexBufferElementFormat_Float, 2);
-	mpBuffer->ResizeArray(eVertexBufferElement_Position, lCapacity * 4 * 3);
-	for(int i = 0; i < lCapacity; ++i)
+	enum { Depth, Temporary, Thickness, Scene, OpaqueDepth, Count };
+	cVector2l mvSize;
+	iTexture* mpTexture[Count] = {};
+	iFrameBuffer* mpBuffer[3] = {};
+	iDepthStencilBuffer* mpDepth = NULL;
+
+	~cTargets()
 	{
-		mpBuffer->AddVertexVec3f(eVertexBufferElement_Texture0, cVector3f(-1,-1,0));
-		mpBuffer->AddVertexVec3f(eVertexBufferElement_Texture0, cVector3f(-1, 1,0));
-		mpBuffer->AddVertexVec3f(eVertexBufferElement_Texture0, cVector3f( 1, 1,0));
-		mpBuffer->AddVertexVec3f(eVertexBufferElement_Texture0, cVector3f( 1,-1,0));
+		for(auto* p : mpBuffer) if(p) hplDelete(p);
+		if(mpDepth) hplDelete(mpDepth);
+		for(auto* p : mpTexture) if(p) hplDelete(p);
+	}
+
+	bool Create(iLowLevelGraphics* apGfx, const cVector2l& avSize)
+	{
+		mvSize = avSize;
+		mpDepth = apGfx->CreateDepthStencilBuffer(avSize,24,0);
+		if(!mpDepth) return false;
+
+		const char* names[] = { "FlexDepth", "FlexTemp", "FlexThickness", "FlexScene", "FlexOpaqueDepth" };
+		const ePixelFormat formats[] = { ePixelFormat_Luminance32, ePixelFormat_Luminance32,
+			ePixelFormat_Luminance16, ePixelFormat_RGBA, ePixelFormat_Depth24 };
+		for(int i = 0; i < Count; ++i)
+		{
+			iTexture* texture = mpTexture[i] = apGfx->CreateTexture(names[i],eTextureType_2D,eTextureUsage_RenderTarget);
+			if(!texture || !texture->CreateFromRawData(cVector3l(avSize.x,avSize.y,1),formats[i],NULL))
+				return false;
+			texture->SetWrapSTR(eTextureWrap_ClampToEdge);
+			texture->SetFilter(i == OpaqueDepth ? eTextureFilter_Nearest : eTextureFilter_Bilinear);
+			if(i >= Scene) continue;
+
+			iFrameBuffer* buffer = mpBuffer[i] = apGfx->CreateFrameBuffer(names[i]);
+			if(!buffer) return false;
+			buffer->SetTexture2D(0,texture);
+			if(i == Depth) buffer->SetDepthStencilBuffer(mpDepth);
+			if(!buffer->CompileAndValidate()) return false;
+		}
+		return true;
+	}
+};
+
+// Optional resources are independent from camera reconstruction. In
+// particular, a driver without vertex texture fetch can still draw water.
+struct cLuxFlexRenderer::cCaustics
+{
+	enum { Depth, Temporary, Paths, Flux, Lit, Count };
+	enum { LightSize = 512, GridSize = 384 };
+	cProgram mTrace, mWave, mReceiver, mBlit;
+	iTexture* mpTexture[Count] = {};
+	iFrameBuffer* mpBuffer[Count] = {};
+	iDepthStencilBuffer* mpDepth = NULL;
+	iVertexBuffer* mpGrid = NULL;
+
+	~cCaustics()
+	{
+		if(mpGrid) hplDelete(mpGrid);
+		for(auto* p : mpBuffer) if(p) hplDelete(p);
+		if(mpDepth) hplDelete(mpDepth);
+		for(auto* p : mpTexture) if(p) hplDelete(p);
+	}
+
+	bool Create(iLowLevelGraphics* gfx, const cVector2l& size)
+	{
+		if(gfx->GetCaps(eGraphicCaps_MaxTextureImageUnits) < 8 ||
+		   !mTrace.Create(gfx,"FlexTrace",ScreenVS,TraceFS) ||
+		   !mWave.Create(gfx,"FlexWavefront",WavefrontVS,WavefrontFS) ||
+		   !mReceiver.Create(gfx,"FlexReceiver",ScreenVS,ReceiverFS) ||
+		   !mBlit.Create(gfx,"FlexResolve",ScreenVS,BlitFS)) return false;
+
+		if(!mTrace.mpProgram->SetSamplerToUnit("opaqueDepth",1) ||
+		   !mTrace.mpProgram->SetSamplerToUnit("water",2) ||
+		   !mTrace.mpProgram->SetSamplerToUnit("shadow",7) ||
+		   !mWave.mpProgram->SetSamplerToUnit("opaqueDepth",1) ||
+		   !mWave.mpProgram->SetSamplerToUnit("paths",2) ||
+		   !mBlit.mpProgram->SetSamplerToUnit("litScene",0)) return false;
+		const char* samplers[] = {"albedo","opaqueDepth","energy","normals","radial","angular","gobo","shadow"};
+		for(int i = 0; i < 8; ++i)
+			if(!mReceiver.mpProgram->SetSamplerToUnit(samplers[i],i)) return false;
+
+		mpDepth = gfx->CreateDepthStencilBuffer(cVector2l(LightSize),24,0);
+		if(!mpDepth) return false;
+		const char* names[] = {"FlexLightDepth","FlexLightTemp","FlexPaths","FlexFlux","FlexLitScene"};
+		const ePixelFormat formats[] = {ePixelFormat_Luminance32,ePixelFormat_Luminance32,
+			ePixelFormat_RGBA32,ePixelFormat_Luminance16,ePixelFormat_RGBA16};
+		for(int i = 0; i < Count; ++i)
+		{
+			cVector2l dims = i < Paths ? cVector2l(LightSize) : size;
+			if(i == Paths) dims = cVector2l(GridSize);
+			auto* texture = mpTexture[i] = gfx->CreateTexture(names[i],eTextureType_2D,eTextureUsage_RenderTarget);
+			if(!texture || !texture->CreateFromRawData(cVector3l(dims.x,dims.y,1),formats[i],NULL)) return false;
+			texture->SetWrapSTR(eTextureWrap_ClampToEdge);
+			texture->SetFilter(i == Paths ? eTextureFilter_Nearest : eTextureFilter_Bilinear);
+			auto* buffer = mpBuffer[i] = gfx->CreateFrameBuffer(names[i]);
+			if(!buffer) return false;
+			buffer->SetTexture2D(0,texture);
+			if(i == Depth) buffer->SetDepthStencilBuffer(mpDepth);
+			if(!buffer->CompileAndValidate()) return false;
+		}
+
+		// This grid stores ray coordinates only. Moving water never requires
+		// rebuilding the mesh or reordering the solver's particle stream.
+		const int n = GridSize-1;
+		mpGrid = gfx->CreateVertexBuffer(eVertexBufferType_Hardware,eVertexBufferDrawType_Tri,
+			eVertexBufferUsageType_Static,(n+1)*(n+1),6*n*n);
+		if(!mpGrid) return false;
+		mpGrid->CreateElementArray(eVertexBufferElement_Position,eVertexBufferElementFormat_Float,3);
+		for(int y = 0; y <= n; ++y)
+		for(int x = 0; x <= n; ++x)
+		{
+			mpGrid->AddVertexVec3f(eVertexBufferElement_Position,cVector3f((x+0.5f)/GridSize,(y+0.5f)/GridSize,0));
+			if(x == n || y == n) continue;
+			int a = y*(n+1) + x, b = a + n+1;
+			for(int i : {a,a+1,b+1,b+1,b,a}) mpGrid->AddIndex(i);
+		}
+		return mpGrid->Compile(0);
+	}
+};
+
+bool cLuxFlexRenderer::PrepareCaustics(cRendererCallbackFunctions* f)
+{
+	if(mpCaustics) return true;
+	iFrameBuffer* scene = mpGfx->GetCurrentFrameBuffer();
+	mpCaustics = hplNew(cCaustics, ());
+	mpGfx->SetActiveTextureUnit(0);
+	bool ok = mpCaustics->Create(mpGfx,mpTargets->mvSize);
+	f->SetFrameBuffer(scene,true);
+	if(!ok)
+	{
+		hplDelete(mpCaustics);
+		mpCaustics = NULL;
+		mbCausticsFailed = true;
+		Warning("FleX caustics initialization failed. Continuing with the liquid surface.\n");
+	}
+	return ok;
+}
+
+// Bound the cost to one visible spotlight overlapping the fluid. Skip
+// shadowed lights if the deferred renderer already recycled their slot.
+static cLightSpot* SelectSpot(cRendererCallbackFunctions* f, const cVector3f& lo, const cVector3f& hi, float& zoom)
+{
+	cRenderList* list = f->GetSettings()->mpRenderList;
+	cLightSpot* best = NULL;
+	float score = 0;
+	const cVector3f center = (lo + hi) * 0.5f;
+	cBoundingVolume bounds;
+	bounds.SetLocalMinMax(lo,hi);
+	for(int i = 0; list && i < list->GetLightNum(); ++i)
+	{
+		iLight* light = list->GetLight(i);
+		if(light->GetLightType() != eLightType_Spot || light->GetRadius() <= 0) continue;
+		auto* spot = static_cast<cLightSpot*>(light);
+		if(!spot->GetFalloffMap() || (!spot->GetGoboTexture() && !spot->GetSpotFalloffMap()) ||
+			spot->GetCosHalfFOV() >= 1 || !spot->CollidesWithBV(&bounds)) continue;
+		if(spot->GetCastShadows() && f->GetSettings()->mbRenderShadows && !f->GetCurrentShadowMap(spot)) continue;
+		const cColor& c = spot->GetDiffuseColor();
+		float d = cMath::Vector3Dist(spot->GetWorldPosition(),center) / spot->GetRadius();
+		float weight = (c.r + c.g + c.b) / (1 + d*d);
+		if(weight > score)
+		{
+			best = spot;
+			score = weight;
+		}
+	}
+	if(!best) return NULL;
+
+	// Concentrate samples on small pools in wide cones. Snapping the crop
+	// to powers of two keeps the rays stable as the bounds fluctuate.
+	const cMatrixf& projection = best->GetProjectionMatrix();
+	float radius = 0;
+	for(int i = 0; i < 8; ++i)
+	{
+		cVector3f corner(i&1 ? hi.x : lo.x,i&2 ? hi.y : lo.y,i&4 ? hi.z : lo.z);
+		cVector3f p = cMath::MatrixMul(best->GetViewMatrix(),corner);
+		if(-p.z <= best->GetNearClipPlane()) return best;
+		float u = cMath::Abs(p.x * projection.m[0][0] / p.z);
+		float v = cMath::Abs(p.y * projection.m[1][1] / p.z);
+		radius = cMath::Max(radius,cMath::Max(u,v));
+	}
+	while(zoom < 8 && radius * zoom < 0.49f) zoom *= 2;
+	return best;
+}
+
+cLuxFlexRenderer::cLuxFlexRenderer(iLowLevelGraphics* apGfx) : mpGfx(apGfx)
+{
+	if(!mSpheres.Create(mpGfx,"FlexSphere",SphereVS,SphereFS))
+		Warning("FleX particle debug shader is unavailable.\n");
+}
+
+cLuxFlexRenderer::~cLuxFlexRenderer()
+{
+	if(mpCaustics) hplDelete(mpCaustics);
+	if(mpTargets) hplDelete(mpTargets);
+	if(mpBuffer) hplDelete(mpBuffer);
+}
+
+bool cLuxFlexRenderer::PrepareSurface(cRendererCallbackFunctions* f)
+{
+	if(!mComposite.mpProgram)
+	{
+		if(!mpGfx->GetCaps(eGraphicCaps_RenderToTexture) || !mpGfx->GetCaps(eGraphicCaps_TextureFloat) ||
+			mpGfx->GetCaps(eGraphicCaps_MaxTextureImageUnits) < 4 || mpGfx->GetCaps(eGraphicCaps_MaxTextureCoordUnits) < 4)
+			return false;
+
+		if(!mEllipsoids.Create(mpGfx,"FlexEllipsoid",EllipsoidVS,EllipsoidFS) ||
+			!mFilter.Create(mpGfx,"FlexFilter",ScreenVS,FilterFS) ||
+			!mComposite.Create(mpGfx,"FlexComposite",ScreenVS,CompositeFS)) return false;
+
+		if(!mEllipsoids.mpProgram->SetSamplerToUnit("opaqueDepth",1) ||
+			!mFilter.mpProgram->SetSamplerToUnit("surface",2) ||
+			!mComposite.mpProgram->SetSamplerToUnit("scene",0) ||
+			!mComposite.mpProgram->SetSamplerToUnit("opaqueDepth",1) ||
+			!mComposite.mpProgram->SetSamplerToUnit("surface",2) ||
+			!mComposite.mpProgram->SetSamplerToUnit("thickness",3)) return false;
+	}
+
+	const cVector2l size = f->GetRenderTargetSize();
+	if(mpTargets && mpTargets->mvSize == size) return true;
+
+	// HPL unbinds the framebuffer when validating attachments. Restore
+	// the actual scene target and viewport even on allocation failure.
+	iFrameBuffer* scene = mpGfx->GetCurrentFrameBuffer();
+	if(mpCaustics) hplDelete(mpCaustics);
+	mpCaustics = NULL;
+	if(mpTargets) hplDelete(mpTargets);
+	mpTargets = hplNew(cTargets, ());
+	mpGfx->SetActiveTextureUnit(0);
+	bool ok = mpTargets->Create(mpGfx,size);
+	f->SetFrameBuffer(scene,true);
+	if(!ok)
+	{
+		hplDelete(mpTargets);
+		mpTargets = NULL;
+	}
+	return ok;
+}
+
+static void WriteQuad(float*& data, const cVector3f& v)
+{
+	for(int j = 0; j < 4; ++j)
+	{
+		*data++ = v.x;
+		*data++ = v.y;
+		*data++ = v.z;
+	}
+}
+
+void cLuxFlexRenderer::Draw(cRendererCallbackFunctions* f, iPhysicsWorld* world)
+{
+	const auto& raw = world->GetFlexParticles();
+	if(raw.empty()) return;
+	const int count = static_cast<int>(raw.size());
+	const cFlexSettings& settings = world->GetFlexSettings();
+	bool surface = settings.mbSurfaceRendering && !mbSurfaceFailed &&
+		f->GetFrustum()->GetProjectionType() == eProjectionType_Perspective;
+
+	f->SetProgram(NULL);
+	f->SetVertexBuffer(NULL);
+	f->SetTextureRange(NULL,0);
+	if(surface && (!PrepareSurface(f) || !PrepareBuffer(count,true)))
+	{
+		Warning("FleX liquid surface initialization failed. Using debug spheres.\n");
+		mbSurfaceFailed = true;
+		surface = false;
+	}
+
+	cLightSpot* spot = NULL;
+	float zoom = 1;
+	if(surface)
+	{
+		const auto& particles = world->GetFlexSurfaceParticles();
+		surface = particles.size() == raw.size();
+		if(surface)
+		{
+			float* center = mpBuffer->GetFloatArray(eVertexBufferElement_Position);
+			float* x = mpBuffer->GetFloatArray(eVertexBufferElement_Texture1);
+			float* y = mpBuffer->GetFloatArray(eVertexBufferElement_Texture2);
+			float* z = mpBuffer->GetFloatArray(eVertexBufferElement_Texture3);
+			const bool caustics = settings.mbCaustics && !mbCausticsFailed;
+			cVector3f lo = particles.front().mvPosition, hi = lo;
+			for(const auto& particle : particles)
+			{
+				if(caustics)
+				{
+					lo = cMath::Vector3Min(lo,particle.mvPosition);
+					hi = cMath::Vector3Max(hi,particle.mvPosition);
+				}
+				WriteQuad(center,particle.mvPosition);
+				WriteQuad(x,particle.mvAxes[0]);
+				WriteQuad(y,particle.mvAxes[1]);
+				WriteQuad(z,particle.mvAxes[2]);
+			}
+			if(caustics)
+			{
+				// Include the ellipsoid radii, bounded by the 0.1 m solver radius.
+				spot = SelectSpot(f,lo-cVector3f(0.1f),hi+cVector3f(0.1f),zoom);
+				if(spot && !PrepareCaustics(f)) spot = NULL;
+			}
+			mpBuffer->UpdateData(eVertexElementFlag_Position | eVertexElementFlag_Texture1 |
+				eVertexElementFlag_Texture2 | eVertexElementFlag_Texture3,false);
+		}
+	}
+	if(!surface)
+	{
+		if(!mSpheres.mpProgram || !PrepareBuffer(count,false)) return;
+		float* center = mpBuffer->GetFloatArray(eVertexBufferElement_Position);
+		for(const auto& v : raw) WriteQuad(center,v);
+		mpBuffer->UpdateData(eVertexElementFlag_Position,false);
+	}
+	mpBuffer->SetElementNum(count * 6);
+
+	f->SetNormalFrustumProjection();
+	f->SetMatrix(NULL);
+	f->SetDepthTest(true);
+	f->SetDepthTestFunc(eDepthTestFunc_LessOrEqual);
+	f->SetDepthWrite(true);
+	f->SetChannelMode(eMaterialChannelMode_RGBA);
+	f->SetAlphaMode(eMaterialAlphaMode_Solid);
+	f->SetBlendMode(eMaterialBlendMode_None);
+	const bool restoreCull = f->SetCullActive(false);
+	const bool restoreStencil = f->SetStencilActive(false);
+	const bool restoreScissor = f->SetScissorActive(false);
+
+	if(surface) DrawSurface(f,settings.mbScreenSpaceReflections,spot,zoom);
+	else
+	{
+		iGpuProgram* program = mSpheres.mpProgram;
+		f->SetProgram(program);
+		program->SetFloat(program->GetVariableId("radius"),0.52f * iPhysicsWorld::FlexSpacing);
+		f->SetVertexBuffer(mpBuffer);
+		f->DrawCurrent();
+	}
+	f->SetVertexBuffer(NULL);
+	f->SetTextureRange(NULL,0,3);
+	f->SetProgram(NULL);
+	if(restoreScissor) f->SetScissorActive(true);
+	if(restoreStencil) f->SetStencilActive(true);
+	if(restoreCull) f->SetCullActive(true);
+}
+
+// Keep lighting bounded to the camera's dominant ambient box and point
+// light (including the lantern). Reflections sample the fully lit scene.
+static void SetFluidLight(cRendererCallbackFunctions* f, iGpuProgram* program)
+{
+	cRenderList* list = f->GetSettings()->mpRenderList;
+	const cVector3f eye = f->GetFrustum()->GetOrigin();
+	cLightBox* room = NULL;
+	iLight* best = NULL;
+	float score = 0;
+	for(int i = 0; list && i < list->GetLightNum(); ++i)
+	{
+		iLight* light = list->GetLight(i);
+		if(light->GetLightType() == eLightType_Box)
+		{
+			cLightBox* box = static_cast<cLightBox*>(light);
+			if((!room || box->GetBoxLightPrio() > room->GetBoxLightPrio()) &&
+				cMath::CheckPointInBVIntersection(eye,*box->GetBoundingVolume()))
+				room = box;
+			continue;
+		}
+		if(light->GetLightType() != eLightType_Point || light->GetRadius() <= 0) continue;
+		const cColor& color = light->GetDiffuseColor();
+		const float d = cMath::Vector3Dist(eye,light->GetWorldPosition()) / light->GetRadius();
+		const float weight = (color.r + color.g + color.b) * color.a / (1 + d*d);
+		if(weight > score)
+		{
+			score = weight;
+			best = light;
+		}
+	}
+	program->SetVec3f(program->GetVariableId("roomHalfSize"),room ? room->GetSize() * 0.5f : cVector3f(0));
+	if(room)
+	{
+		program->SetVec3f(program->GetVariableId("roomCenter"),room->GetWorldPosition());
+		program->SetColor3f(program->GetVariableId("roomLight"),room->GetDiffuseColor());
+	}
+	int pos = program->GetVariableId("lightPosition");
+	if(!best)
+	{
+		program->SetVec4f(pos,0,0,0,0);
+		return;
+	}
+	const cVector3f v = cMath::MatrixMul(f->GetFrustum()->GetViewMatrix(),best->GetWorldPosition());
+	program->SetVec4f(pos,v.x,v.y,v.z,best->GetRadius());
+	program->SetColor4f(program->GetVariableId("lightColor"),best->GetDiffuseColor());
+}
+
+// Reuse the two separable filter pairs for camera and spotlight depth.
+void cLuxFlexRenderer::FilterDepth(cRendererCallbackFunctions* f, iFrameBuffer** buffer,
+	iTexture** tex, const cVector2f& pixel, bool light)
+{
+	auto* program = mFilter.mpProgram;
+	f->SetProgram(program);
+	program->SetVec2f(program->GetVariableId("pixel"),pixel);
+	program->SetInt(program->GetVariableId("lightPass"),light);
+	const int direction = program->GetVariableId("direction");
+	const int scale = program->GetVariableId("scale");
+	for(int i = 0; i < 4; ++i)
+	{
+		bool vertical = (i % 2 != 0);
+		f->SetFrameBuffer(buffer[vertical ? 0 : 1]);
+		f->SetTexture(2,tex[vertical ? 1 : 0]);
+		float radius = light ? (i < 2 ? 0.055f : 0.040f) : (i < 2 ? 0.122f : 0.089f);
+		program->SetFloat(scale,radius);
+		program->SetVec2f(direction,vertical ? 0.f : 1.f,vertical ? 1.f : 0.f);
+		f->DrawQuad(cVector3f(-1,-1,0),cVector2f(2,2));
+	}
+}
+
+void cLuxFlexRenderer::DrawCaustics(cRendererCallbackFunctions* f, cLightSpot* spot, float zoom,
+	iFrameBuffer* scene, const cVector2f& origin)
+{
+	auto& tex = mpCaustics->mpTexture;
+	auto& buffer = mpCaustics->mpBuffer;
+	const cVector3f corner(-1,-1,0);
+	const float step = 1.f/cCaustics::LightSize;
+	const cVector2l size = mpTargets->mvSize;
+	const cVector2f pixel(1.f/size.x,1.f/size.y);
+	const cMatrixf& view = f->GetFrustum()->GetViewMatrix();
+	const cMatrixf lightToView = cMath::MatrixMul(view,spot->GetWorldMatrix());
+	const cMatrixf viewToSpot = cMath::MatrixMul(spot->GetViewProjMatrix(),cMath::MatrixInverse(view));
+	iTexture* shadow = f->GetCurrentShadowMap(spot);
+
+	// Render the very same ellipsoid stream from the light. Its private
+	// depth test picks the entry surface, independent of camera visibility.
+	cMatrixf projection = spot->GetProjectionMatrix();
+	projection.m[0][0] *= zoom;
+	projection.m[1][1] *= zoom;
+	mpGfx->PushMatrix(eMatrix_Projection);
+	mpGfx->SetMatrix(eMatrix_Projection,projection);
+	f->SetModelViewMatrix(spot->GetViewMatrix());
+	mpGfx->SetClearColor(cColor(0,0));
+	mpGfx->SetClearDepth(1);
+	f->SetFrameBuffer(buffer[cCaustics::Depth]);
+	f->ClearFrameBuffer(eClearFrameBufferFlag_Color | eClearFrameBufferFlag_Depth,false);
+	iGpuProgram* p = mEllipsoids.mpProgram;
+	f->SetProgram(p);
+	p->SetFloat(p->GetVariableId("spacing"),iPhysicsWorld::FlexSpacing);
+	p->SetInt(p->GetVariableId("lightPass"),1);
+	p->SetInt(p->GetVariableId("thicknessPass"),0);
+	f->SetVertexBuffer(mpBuffer);
+	f->DrawCurrent();
+	f->SetVertexBuffer(NULL);
+	f->SetDepthTest(false);
+	f->SetDepthWrite(false);
+	FilterDepth(f,buffer,tex,cVector2f(step),true);
+
+	// Trace both paths once per sample, sharing their visibility decisions.
+	f->SetFrameBuffer(buffer[cCaustics::Paths]);
+	f->SetTexture(2,tex[cCaustics::Depth]);
+	f->SetTexture(7,shadow);
+	p = mpCaustics->mTrace.mpProgram;
+	f->SetProgram(p);
+	p->SetFloat(p->GetVariableId("stepUV"),step);
+	p->SetFloat(p->GetVariableId("gridPixel"),1.f/cCaustics::GridSize);
+	p->SetMatrixf(p->GetVariableId("lightToView"),lightToView);
+	p->SetMatrixf(p->GetVariableId("viewToSpot"),viewToSpot);
+	p->SetMatrixf(p->GetVariableId("camera"),f->GetFrustum()->GetProjectionMatrix());
+	p->SetInt(p->GetVariableId("hasShadow"),shadow != NULL);
+	f->DrawQuad(corner,cVector2f(2,2));
+
+	// Keep both faces so a fold contributes every overlapping triangle.
+	f->SetFrameBuffer(buffer[cCaustics::Flux]);
+	f->ClearFrameBuffer(eClearFrameBufferFlag_Color,false);
+	f->SetTexture(2,tex[cCaustics::Paths]);
+	f->SetBlendMode(eMaterialBlendMode_Add);
+	p = mpCaustics->mWave.mpProgram;
+	f->SetProgram(p);
+	p->SetVec2f(p->GetVariableId("pixel"),pixel);
+	p->SetMatrixf(p->GetVariableId("lightToView"),lightToView);
+	p->SetMatrixf(p->GetVariableId("camera"),f->GetFrustum()->GetProjectionMatrix());
+	f->SetVertexBuffer(mpCaustics->mpGrid);
+	const int reference = p->GetVariableId("reference");
+	p->SetInt(reference,0);
+	f->DrawCurrent();
+	p->SetInt(reference,1);
+	f->DrawCurrent();
+	f->SetVertexBuffer(NULL);
+	mpGfx->PopMatrix(eMatrix_Projection);
+	f->SetMatrix(NULL);
+
+	// Update a floating point scene copy. It retains the full intensity
+	// of highlights that would otherwise clip before water absorption.
+	auto* renderer = static_cast<cRendererDeferred*>(gpBase->mpEngine->GetGraphics()->GetRenderer(eRenderer_Main));
+	f->SetTexture(0,renderer->GetGbufferTexture(0));
+	f->SetTexture(2,tex[cCaustics::Flux]);
+	f->SetTexture(3,renderer->GetGbufferTexture(1));
+	f->SetTexture(4,spot->GetFalloffMap());
+	f->SetTexture(5,spot->GetSpotFalloffMap());
+	f->SetTexture(6,spot->GetGoboTexture());
+	f->SetFrameBuffer(buffer[cCaustics::Lit]);
+	p = mpCaustics->mReceiver.mpProgram;
+	f->SetProgram(p);
+	p->SetVec2f(p->GetVariableId("pixel"),pixel);
+	p->SetVec2f(p->GetVariableId("viewportOrigin"),origin);
+	p->SetVec3f(p->GetVariableId("source"),lightToView.GetTranslation());
+	p->SetVec3f(p->GetVariableId("spotAxis"),cMath::MatrixMul3x3(lightToView,cVector3f(0,0,1)));
+	p->SetColor3f(p->GetVariableId("color"),spot->GetDiffuseColor());
+	p->SetFloat(p->GetVariableId("invRadius"),1.f/spot->GetRadius());
+	p->SetFloat(p->GetVariableId("invCone"),1.f/(1.f - spot->GetCosHalfFOV()));
+	p->SetMatrixf(p->GetVariableId("viewToSpot"),viewToSpot);
+	p->SetInt(p->GetVariableId("hasShadow"),shadow != NULL);
+	p->SetInt(p->GetVariableId("hasGobo"),spot->GetGoboTexture() != NULL);
+	p->SetInt(p->GetVariableId("packedNormals"),renderer->GetGBufferType() == eDeferredGBuffer_32Bit);
+	f->DrawQuad(corner,cVector2f(2,2));
+	f->SetTextureRange(NULL,2,7);
+	f->SetBlendMode(eMaterialBlendMode_None);
+
+	// Resolve visible shorelines, leaving the lit copy on unit 0 for SSR.
+	f->SetFrameBuffer(scene,true);
+	f->SetTexture(0,tex[cCaustics::Lit]);
+	p = mpCaustics->mBlit.mpProgram;
+	f->SetProgram(p);
+	p->SetVec2f(p->GetVariableId("pixel"),pixel);
+	p->SetVec2f(p->GetVariableId("viewportOrigin"),origin);
+	f->DrawQuad(corner,cVector2f(2,2));
+	f->SetDepthTest(true);
+	f->SetDepthWrite(true);
+}
+
+void cLuxFlexRenderer::DrawSurface(cRendererCallbackFunctions* f, bool reflections, cLightSpot* spot, float zoom)
+{
+	iFrameBuffer* scene = mpGfx->GetCurrentFrameBuffer();
+	const cVector2l size = mpTargets->mvSize;
+	const cVector2l pos = f->GetRenderTargetPos();
+	const int height = scene ? scene->GetSize().y : mpGfx->GetScreenSizeInt().y;
+	const cVector2f pixel(1.0f/size.x,1.0f/size.y);
+	auto& tex = mpTargets->mpTexture;
+	auto& buffer = mpTargets->mpBuffer;
+
+	// The low-level copy binds texture unit 0. Keep the renderer's cached
+	// binding in sync, and snapshot both attachments before writing any water.
+	iTexture* color = spot ? mpCaustics->mpTexture[cCaustics::Lit] : tex[cTargets::Scene];
+	f->SetTexture(0,tex[cTargets::OpaqueDepth]);
+	mpGfx->CopyFrameBufferToTexure(tex[cTargets::OpaqueDepth],0,size,0);
+	f->SetTexture(0,color);
+	mpGfx->CopyFrameBufferToTexure(color,0,size,0);
+	f->SetTexture(1,tex[cTargets::OpaqueDepth]);
+	const cVector2f origin(float(pos.x),float(height - size.y - pos.y));
+	if(spot) DrawCaustics(f,spot,zoom,scene,origin);
+
+	// Reuse the same stream for nearest depth and accumulated thickness.
+	iGpuProgram* program = mEllipsoids.mpProgram;
+	f->SetProgram(program);
+	program->SetVec2f(program->GetVariableId("pixel"),pixel);
+	program->SetFloat(program->GetVariableId("spacing"),iPhysicsWorld::FlexSpacing);
+	program->SetInt(program->GetVariableId("lightPass"),0);
+	const int thicknessPass = program->GetVariableId("thicknessPass");
+	program->SetInt(thicknessPass,0);
+	f->SetVertexBuffer(mpBuffer);
+	mpGfx->SetClearColor(cColor(0,0));
+	mpGfx->SetClearDepth(1);
+	f->SetFrameBuffer(buffer[cTargets::Depth]);
+	f->ClearFrameBuffer(eClearFrameBufferFlag_Color | eClearFrameBufferFlag_Depth,false);
+	f->DrawCurrent();
+
+	f->SetDepthTest(false);
+	f->SetDepthWrite(false);
+	f->SetBlendMode(eMaterialBlendMode_Add);
+	program->SetInt(thicknessPass,1);
+	f->SetFrameBuffer(buffer[cTargets::Thickness]);
+	f->ClearFrameBuffer(eClearFrameBufferFlag_Color,false);
+	f->DrawCurrent();
+	f->SetVertexBuffer(NULL);
+	f->SetBlendMode(eMaterialBlendMode_None);
+	mpGfx->SetClearColor(f->GetSettings()->mClearColor);
+
+	FilterDepth(f,buffer,tex,pixel,false);
+
+	// The scene depth now includes the liquid for later translucent draws.
+	f->SetFrameBuffer(scene,true);
+	f->SetDepthTest(true);
+	f->SetDepthWrite(true);
+	f->SetTexture(2,tex[cTargets::Depth]);
+	f->SetTexture(3,tex[cTargets::Thickness]);
+	program = mComposite.mpProgram;
+	f->SetProgram(program);
+	program->SetVec2f(program->GetVariableId("pixel"),pixel);
+	program->SetVec2f(program->GetVariableId("viewportOrigin"),origin);
+	program->SetInt(program->GetVariableId("reflections"),reflections ? 1 : 0);
+	SetFluidLight(f,program);
+	f->DrawQuad(cVector3f(-1,-1,0),cVector2f(2,2));
+}
+
+bool cLuxFlexRenderer::PrepareBuffer(int count, bool axes)
+{
+	if(mpBuffer && mpBuffer->GetVertexNum() >= count * 4 && (!axes || mbHasAxes)) return true;
+
+	int capacity = 1;
+	while(capacity < count) capacity *= 2;
+	if(mpBuffer) hplDelete(mpBuffer);
+	mpBuffer = mpGfx->CreateVertexBuffer(eVertexBufferType_Hardware,eVertexBufferDrawType_Tri,
+		eVertexBufferUsageType_Stream,capacity * 4,capacity * 6);
+	if(!mpBuffer) return false;
+
+	mpBuffer->CreateElementArray(eVertexBufferElement_Position,eVertexBufferElementFormat_Float,3);
+	mpBuffer->CreateElementArray(eVertexBufferElement_Texture0,eVertexBufferElementFormat_Float,2);
+	mpBuffer->ResizeArray(eVertexBufferElement_Position,capacity * 4 * 3);
+	mbHasAxes = axes;
+	if(axes)
+	{
+		for(auto e : {eVertexBufferElement_Texture1,eVertexBufferElement_Texture2,eVertexBufferElement_Texture3})
+		{
+			mpBuffer->CreateElementArray(e,eVertexBufferElementFormat_Float,3);
+			mpBuffer->ResizeArray(e,capacity * 4 * 3);
+		}
+	}
+	for(int i = 0; i < capacity; ++i)
+	{
+		mpBuffer->AddVertexVec3f(eVertexBufferElement_Texture0,cVector3f(-1,-1,0));
+		mpBuffer->AddVertexVec3f(eVertexBufferElement_Texture0,cVector3f(-1, 1,0));
+		mpBuffer->AddVertexVec3f(eVertexBufferElement_Texture0,cVector3f( 1, 1,0));
+		mpBuffer->AddVertexVec3f(eVertexBufferElement_Texture0,cVector3f( 1,-1,0));
 		for(int j : {0, 1, 2, 2, 3, 0}) mpBuffer->AddIndex(i * 4 + j);
 	}
-	if(!mpBuffer->Compile(0))
-	{
-		hplDelete(mpBuffer);
-		mpBuffer = NULL;
-		mlRadius = -1;
-		Warning("FleX vertex buffer creation failed.\n");
-	}
+	if(mpBuffer->Compile(0)) return true;
+	hplDelete(mpBuffer);
+	mpBuffer = NULL;
+	Warning("FleX vertex buffer creation failed.\n");
+	return false;
 }

@@ -8,6 +8,7 @@
 namespace hpl {
 
 	struct cFlexRigidMotion;
+	struct cFlexSurfaceParticle;
 	class iCharacterBody;
 	class iPhysicsBody;
 	class iPhysicsWorld;
@@ -34,5 +35,6 @@ namespace hpl {
 		virtual bool Update(iPhysicsWorld& aWorld, float afTimeStep) = 0;
 		virtual void ForgetBody(iPhysicsBody* apBody) = 0;
 		virtual const std::vector<cVector3f>& GetParticles() = 0;
+		virtual const std::vector<cFlexSurfaceParticle>& GetSurfaceParticles() = 0;
 	};
 }

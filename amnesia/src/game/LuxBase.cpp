@@ -1096,8 +1096,17 @@ void cLuxBase::SaveConfig()
 
 //-----------------------------------------------------------------------
 
-// GetFloat and GetInt silently turn malformed values into zero. Zero friction
-// is intentional, so retain the individual default on an invalid override.
+// Zero is meaningful for several FleX settings. Keep the individual default
+// when a malformed value would otherwise be parsed as zero.
+static void ReadFlexSetting(cConfigFile* config, const char* name, bool& setting)
+{
+	const tString text = cString::ToLowerCase(config->GetString("FleX", name, ""));
+	if(text.empty()) return;
+	if(text == "true" || text == "1") setting = true;
+	else if(text == "false" || text == "0") setting = false;
+	else Warning("Invalid FleX %s '%s' in game.cfg, using %s.\n", name, text.c_str(), setting ? "true" : "false");
+}
+
 template<class T>
 static void ReadFlexSetting(cConfigFile* config, const char* name, T& setting,
 	T minimum = 0, T maximum = (std::numeric_limits<T>::max)())
@@ -1199,6 +1208,11 @@ bool cLuxBase::InitEngine()
 	ReadFlexSetting(mpGameCfg, "MaxParticles", flex.mlMaxParticles, 1, cFlexSettings::ParticleLimit);
 	ReadFlexSetting(mpGameCfg, "StaticFriction", flex.mfStaticFriction);
 	ReadFlexSetting(mpGameCfg, "DynamicFriction", flex.mfDynamicFriction);
+	ReadFlexSetting(mpGameCfg, "SurfaceRendering", flex.mbSurfaceRendering);
+	ReadFlexSetting(mpGameCfg, "ScreenSpaceReflections", flex.mbScreenSpaceReflections);
+	ReadFlexSetting(mpGameCfg, "Caustics", flex.mbCaustics);
+	ReadFlexSetting(mpGameCfg, "Smoothing", flex.mfSmoothing, 0.0f, 1.0f);
+	ReadFlexSetting(mpGameCfg, "AnisotropyScale", flex.mfAnisotropyScale);
 	mpEngine->GetPhysics()->SetFlexSettings(flex);
 	mpEngine->GetPhysics()->LoadSurfaceData(msMaterialConfigPath);
 

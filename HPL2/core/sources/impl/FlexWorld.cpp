@@ -71,6 +71,24 @@ namespace flex {
 		return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 	}
 
+	// FleX stores a unit direction in xyz and a world-space semi-axis length
+	// in w. The shader inverts this basis, so reject degenerate samples.
+	static bool ReadAxes(cFlexSurfaceParticle& particle, const cFloat4* const axes[3], int index, float radius)
+	{
+		cVector3f basis[3];
+		for(int j = 0; j < 3; ++j)
+		{
+			const auto& q = axes[j][index];
+			basis[j] = cVector3f(q.x, q.y, q.z);
+			if(!(q.w >= 0.1f * radius && q.w <= radius) || !(std::abs(basis[j].SqrLength() - 1) < 1e-3f))
+				return false;
+			for(int k = 0; k < j; ++k)
+				if(std::abs(cMath::Vector3Dot(basis[j], basis[k])) > 1e-3f) return false;
+			particle.mvAxes[j] = basis[j] * q.w;
+		}
+		return true;
+	}
+
 	static bool IsRigidPose(const cMatrixf& pose)
 	{
 		// A saved pose must still be a proper rotation and translation.
@@ -135,6 +153,10 @@ namespace flex {
 			mParams.solidPressure = 1;
 			mParams.cohesion = 0.025f;
 			mParams.viscosity = 0.1f;
+			// Fractions of the solver radius. Keep thin sheets connected and
+			// limit the screen footprint of particles with distant neighbors.
+			mParams.anisotropyMin = 0.35f;
+			mParams.anisotropyMax = 0.90f;
 			mParams.relaxationMode = eNvFlexRelaxationLocal;
 			mParams.relaxationFactor = 1;
 			return true;
@@ -173,8 +195,9 @@ namespace flex {
 
 		void ClearFluid() override
 		{
-			mlPending = 0;
+			mlPending = mlSurfacePending = 0;
 			mvParticles.clear();
+			mvSurface.clear();
 		}
 
 		int AddRigid(const std::vector<cVector3f>& samples, const cMatrixf& transform,
@@ -329,8 +352,10 @@ namespace flex {
 			mpApi->SetActiveCount(mpSolver, mlRigidParticles + static_cast<int>(mvParticles.size()));
 			const cVector3f gravity = world.GetGravity();
 			for(int i = 0; i < 3; ++i) mParams.gravity[i] = gravity.v[i];
-			mParams.staticFriction = world.GetFlexSettings().mfStaticFriction;
-			mParams.dynamicFriction = world.GetFlexSettings().mfDynamicFriction;
+			const auto& settings = world.GetFlexSettings();
+			mParams.staticFriction = settings.mfStaticFriction;
+			mParams.dynamicFriction = settings.mfDynamicFriction;
+			PrepareSurface(settings);
 			mpApi->SetParams(mpSolver, &mParams);
 			mpApi->UpdateSolver(mpSolver, dt, 3, false);
 
@@ -342,6 +367,12 @@ namespace flex {
 			mlPending = static_cast<int>(mvParticles.size());
 			const NvFlexCopyDesc range = {0, 0, mlPending};
 			if(mlPending) mpApi->GetParticles(mpSolver, mReadback.Get(), &range);
+			// Solver indices [0, fluid count) exclude all rigid particles. Queue
+			// every requested output before the same flush as the raw positions.
+			mlSurfacePending = settings.mbSurfaceRendering ? mlPending : 0;
+			if(mParams.smoothing > 0) mpApi->GetSmoothParticles(mpSolver, mSmooth.Get(), &range);
+			if(mParams.anisotropyScale > 0)
+				mpApi->GetAnisotropy(mpSolver, mAxes[0].Get(), mAxes[1].Get(), mAxes[2].Get(), &range);
 			mpApi->Flush(mpApi->mpLibrary);
 			return !HasRigids() || ReadRigidPoses(dt);
 		}
@@ -364,6 +395,43 @@ namespace flex {
 			return mvParticles;
 		}
 
+		const std::vector<cFlexSurfaceParticle>& GetSurfaceParticles() override
+		{
+			if(!mlSurfacePending && mvSurface.size() == mvParticles.size()) return mvSurface;
+			const auto& raw = GetParticles();
+			const cFloat4* smooth = mlSurfacePending && mParams.smoothing > 0 ? mSmooth.Map() : nullptr;
+			const cFloat4* axes[3] = {};
+			if(mlSurfacePending && mParams.anisotropyScale > 0)
+				for(int j = 0; j < 3; ++j) axes[j] = mAxes[j].Map();
+			const bool haveAxes = axes[0] && axes[1] && axes[2];
+
+			// Particles emitted since the last solver update have only raw
+			// positions. Also use spheres when native anisotropy is unavailable.
+			constexpr float r = 0.85f * iPhysicsWorld::FlexSpacing;
+			const int first = mlSurfacePending ? 0 : static_cast<int>(mvSurface.size());
+			mvSurface.resize(raw.size());
+			for(int i = first; i < static_cast<int>(raw.size()); ++i)
+			{
+				auto& particle = mvSurface[i];
+				particle.mvPosition = raw[i];
+				if(smooth && i < mlSurfacePending)
+				{
+					const cVector3f position(smooth[i].x, smooth[i].y, smooth[i].z);
+					if(Finite(position)) particle.mvPosition = position;
+				}
+				if(!haveAxes || i >= mlSurfacePending || !ReadAxes(particle, axes, i, mParams.radius))
+				{
+					particle.mvAxes[0] = cVector3f(r, 0, 0);
+					particle.mvAxes[1] = cVector3f(0, r, 0);
+					particle.mvAxes[2] = cVector3f(0, 0, r);
+				}
+			}
+			if(smooth) mSmooth.Unmap();
+			for(int j = 0; j < 3; ++j) if(axes[j]) mAxes[j].Unmap();
+			mlSurfacePending = 0;
+			return mvSurface;
+		}
+
 		void ForgetBody(iPhysicsBody* body) override
 		{
 			auto it = mBodies.find(body);
@@ -375,6 +443,39 @@ namespace flex {
 		}
 
 	private:
+		void PrepareSurface(const cFlexSettings& settings)
+		{
+			mParams.smoothing = mParams.anisotropyScale = 0;
+			if(!settings.mbSurfaceRendering || mvParticles.empty())
+			{
+				mvSurface.clear();
+				return;
+			}
+			// Optional render buffers are acquired only for active fluid. A
+			// failed allocation must never cause the world to lose its solver.
+			if(settings.mfSmoothing > 0 && !mbSmoothFailed)
+			{
+				if(mpApi->GetSmoothParticles && mSmooth.Reserve(*mpApi, mlMaxParticles))
+					mParams.smoothing = settings.mfSmoothing;
+				else
+				{
+					mbSmoothFailed = true;
+					Warning("FleX smoothing unavailable, using raw particle positions.\n");
+				}
+			}
+			if(settings.mfAnisotropyScale > 0 && !mbAxesFailed)
+			{
+				if(mpApi->GetAnisotropy && mAxes[0].Reserve(*mpApi, mlMaxParticles)
+					&& mAxes[1].Reserve(*mpApi, mlMaxParticles) && mAxes[2].Reserve(*mpApi, mlMaxParticles))
+					mParams.anisotropyScale = settings.mfAnisotropyScale;
+				else
+				{
+					mbAxesFailed = true;
+					Warning("FleX anisotropy unavailable, using spherical fluid particles.\n");
+				}
+			}
+		}
+
 		// Reset a placement in its existing particle slots. Loading a map save
 		// never needs to compact other instances or re-sample the mesh.
 		bool PlaceRigid(cRigid& rigid, const cMatrixf& transform)
@@ -645,6 +746,10 @@ namespace flex {
 		NvFlexParams mParams = {};
 		std::vector<cVector3f> mvParticles;
 		int mlPending = 0;
+		std::vector<cFlexSurfaceParticle> mvSurface;
+		int mlSurfacePending = 0;
+		bool mbSmoothFailed = false, mbAxesFailed = false;
+		cBuffer<cFloat4> mSmooth, mAxes[3];
 		cBuffer<cFloat4> mSpawn, mReadback;
 		cBuffer<cFloat3> mVelocity;
 		cBuffer<int> mPhases, mActive;

@@ -113,7 +113,9 @@ To tune them, add this top-level element and restart Lux. Each attribute is
 optional. A missing or invalid value falls back to its own default.
 
 ```xml
-<FleX MaxParticles="16000" StaticFriction="0.4" DynamicFriction="0.4" />
+<FleX MaxParticles="16000" StaticFriction="0.4" DynamicFriction="0.4"
+      SurfaceRendering="true" ScreenSpaceReflections="true" Caustics="true"
+      Smoothing="1.0" AnisotropyScale="1.25" />
 ```
 
 `MaxParticles` sets the number of slots shared by fluid and rigid bodies in
@@ -130,12 +132,51 @@ to FleX rigid bodies and fluid touching Newton collision
 geometry. Newton material properties and friction between FleX particles
 remain unchanged.
 
+### Liquid rendering
+
+Lux draws a continuous water surface by default. The shader sources are
+embedded in the executable. These settings only affect how the fluid looks.
+
+| Setting | Effect |
+| --- | --- |
+| `SurfaceRendering` | Set to `false` to view the raw particles as blue spheres and skip the surface passes and extra solver outputs. |
+| `ScreenSpaceReflections` | Set to `false` to skip reflection tracing while keeping refraction, absorption and highlights. |
+| `Caustics` | Set to `false` to skip spotlight caustics. This works independently of reflections. |
+| `Smoothing` | FleX position smoothing from `0` to `1`. Zero uses the original particle centers. The screen-space depth filter still runs. |
+| `AnisotropyScale` | Nonnegative FleX scale for the three particle axes. Zero uses spherical samples. The renderer limits extreme shapes to keep the surface stable. |
+
+The renderer snapshots the lit opaque scene before translucent objects draw.
+It filters the nearest fluid depth, accumulates thickness up to solid geometry
+and reconstructs normals for refraction and reflection. Reflections fade into
+an approximate environment when a ray leaves the screen or misses visible
+geometry. Transparent objects and off-screen geometry cannot appear in these
+reflections. The surface represents the front layer of the fluid.
+
+Caustics use one visible spotlight overlapping the liquid, favoring brighter,
+closer lights. Point and box lights still illuminate the room normally.
+Lux reconstructs the water from the spotlight, refracts a grid of rays and
+compares their projected areas with and without water. It applies the change
+to the spotlight's diffuse lighting before refraction and reflection, using
+the original falloff, gobo and shadow map where available.
+
+Floors, walls and props can receive caustics. The ray search uses visible
+opaque depth and extends about four metres from the water surface. Hidden
+surfaces and objects outside the view can be missed. For a spotlight with
+shadows enabled, Lux skips the effect if the renderer has recycled its
+shadow map. An unshadowed spotlight can still generate caustics. If the
+optional caustic shaders or targets fail to initialize, water rendering
+continues without them.
+
+If the GPU cannot create the surface shaders or floating-point render targets,
+Lux logs a warning and uses the sphere renderer. Missing native smoothing or
+anisotropy data falls back independently to raw centers or spherical samples.
+
 ### Fluid controls
 
 During gameplay, aim into open space and press **F6** to launch 1,000 particles
 at 3.8 m/s. If fewer than 1,000 slots are free, the entire emission is skipped.
-**F7** clears fluid and preserves rigid bodies and their motion. Only fluid
-particles appear as blue spheres.
+**F7** clears fluid and preserves rigid bodies and their motion. FleX rigid
+bodies always use their original meshes.
 
 ### Engine integration
 
@@ -144,7 +185,9 @@ particles appear as blue spheres.
   releases the solver if no rigid bodies remain.
 - Each world update advances FleX after Newton, using the world gravity and
   three solver substeps per tick. The first `GetFlexParticles()` after an update
-  waits for the position readback. Rendering never advances the simulation.
+  waits for the position readback. `GetFlexSurfaceParticles()` supplies cached
+  render centers and three world-space semi-axes per fluid particle. Both
+  queries exclude rigid samples. Rendering never advances the simulation.
 - Collision uses active Newton bodies, including sleeping props and cached
   map meshes. Boxes, spheres and capsules use FleX primitives. Compound shapes
   are split into children. Other supported shapes use cooked Newton polygons.
@@ -158,7 +201,8 @@ PowerShell from the repository root. Use the same configuration as Lux.
 MSBuild.exe HPL2\tests\FlexSmoke.vcxproj /t:Run /p:Configuration=Release /p:Platform=x64
 ```
 
-The test covers XML validation, mesh sampling, cache reuse, pivot transforms,
+The test covers surface readback, smoothing, anisotropy, XML validation,
+mesh sampling, cache reuse, pivot transforms,
 throw velocity, spin, sliding friction, holder collision filtering, fluid and
 rigid collisions, removal during motion, clearing, restarting and capacity.
 It requires no game assets or window.

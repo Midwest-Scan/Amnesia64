@@ -218,7 +218,9 @@ namespace hpl {
 	{
 		if(settings.mlMaxParticles < 1 || settings.mlMaxParticles > cFlexSettings::ParticleLimit ||
 			!std::isfinite(settings.mfStaticFriction) || settings.mfStaticFriction < 0 ||
-			!std::isfinite(settings.mfDynamicFriction) || settings.mfDynamicFriction < 0) return false;
+			!std::isfinite(settings.mfDynamicFriction) || settings.mfDynamicFriction < 0 ||
+			!(settings.mfSmoothing >= 0 && settings.mfSmoothing <= 1) ||
+			!std::isfinite(settings.mfAnisotropyScale) || settings.mfAnisotropyScale < 0) return false;
 		if((mpFlex || mpFlexBindings) && settings.mlMaxParticles != mFlexSettings.mlMaxParticles)
 			return false;
 		mFlexSettings = settings;
@@ -368,6 +370,12 @@ namespace hpl {
 	{
 		static const std::vector<cVector3f> empty;
 		return mpFlex ? mpFlex->GetParticles() : empty;
+	}
+
+	const std::vector<cFlexSurfaceParticle>& iPhysicsWorld::GetFlexSurfaceParticles() const
+	{
+		static const std::vector<cFlexSurfaceParticle> empty;
+		return mpFlex && mFlexSettings.mbSurfaceRendering ? mpFlex->GetSurfaceParticles() : empty;
 	}
 	
 	//-----------------------------------------------------------------------

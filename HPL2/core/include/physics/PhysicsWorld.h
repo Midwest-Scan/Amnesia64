@@ -55,6 +55,13 @@ namespace hpl {
 	class cWorld;
 	class cBoundingVolume;
 
+	// World-space render position and three orthogonal semi-axes in metres.
+	struct cFlexSurfaceParticle
+	{
+		cVector3f mvPosition;
+		cVector3f mvAxes[3];
+	};
+
 	// World-space center of mass and orientation. Mesh pivots and instance
 	// scale are kept out of the motion used by interaction controllers.
 	struct cFlexRigidMotion
@@ -123,6 +130,7 @@ namespace hpl {
 		bool EmitFlexFluid(const cVector3f& avCenter, const cVector3f& avVelocity, int alSide);
 		void ClearFlexParticles();
 		const std::vector<cVector3f>& GetFlexParticles() const;
+		const std::vector<cFlexSurfaceParticle>& GetFlexSurfaceParticles() const;
 		cMeshEntity* CreateFlexRigid(const tString& asName, cMesh* apMesh, const cMatrixf& aTransform,
 			const cVector3f& avScale, float afMass, float afStiffness, float afExpansion, tString& asError,
 			bool abGrabbable = false);
