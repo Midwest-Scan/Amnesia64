@@ -97,6 +97,42 @@ struct cLuxFlexRenderer::cCaustics
 	iDepthStencilBuffer* mpDepth = NULL;
 	iVertexBuffer* mpGrid = NULL;
 
+	const iPhysicsWorld* mpZoomWorld = NULL;
+	const cLightSpot* mpZoomLight = NULL;
+	unsigned int mlZoomFrame = 0;
+	float mfZoom = 1, mfTargetZoom = 1;
+	double mfTargetSince = 0;
+
+	float UpdateZoom(const iPhysicsWorld* world, const cLightSpot* spot, float coverage)
+	{
+		// A clear, a skipped pass or a different spotlight starts a new crop.
+		const unsigned int frame = iRenderer::GetRenderFrameCount();
+		const bool reset = world != mpZoomWorld || spot != mpZoomLight || frame - mlZoomFrame > 1;
+		mpZoomWorld = world;
+		mpZoomLight = spot;
+		mlZoomFrame = frame;
+
+		// Keep the current crop until the water reaches 98% of its extent.
+		// A tighter crop needs 10% headroom and a sustained fit.
+		float target = 1;
+		while(target < 8)
+		{
+			const float limit = reset || target < mfZoom ? 0.98f : 0.90f;
+			if(coverage * (target * 2) >= limit) break;
+			target *= 2;
+		}
+
+		const double now = gpBase->mpEngine->GetGameTime();
+		if(reset || target != mfTargetZoom)
+		{
+			mfTargetZoom = target;
+			mfTargetSince = now;
+		}
+		if(reset || target < mfZoom || now - mfTargetSince >= 0.2)
+			mfZoom = target;
+		return mfZoom;
+	}
+
 	~cCaustics()
 	{
 		if(mpGrid) hplDelete(mpGrid);
@@ -182,7 +218,7 @@ bool cLuxFlexRenderer::PrepareCaustics(cRendererCallbackFunctions* f)
 
 // Bound the cost to one visible spotlight overlapping the fluid. Skip
 // shadowed lights if the deferred renderer already recycled their slot.
-static cLightSpot* SelectSpot(cRendererCallbackFunctions* f, const cVector3f& lo, const cVector3f& hi, float& zoom)
+static cLightSpot* SelectSpot(cRendererCallbackFunctions* f, const cVector3f& lo, const cVector3f& hi)
 {
 	cRenderList* list = f->GetSettings()->mpRenderList;
 	cLightSpot* best = NULL;
@@ -207,23 +243,32 @@ static cLightSpot* SelectSpot(cRendererCallbackFunctions* f, const cVector3f& lo
 			score = weight;
 		}
 	}
-	if(!best) return NULL;
-
-	// Concentrate samples on small pools in wide cones. Snapping the crop
-	// to powers of two keeps the rays stable as the bounds fluctuate.
-	const cMatrixf& projection = best->GetProjectionMatrix();
-	float radius = 0;
-	for(int i = 0; i < 8; ++i)
-	{
-		cVector3f corner(i&1 ? hi.x : lo.x,i&2 ? hi.y : lo.y,i&4 ? hi.z : lo.z);
-		cVector3f p = cMath::MatrixMul(best->GetViewMatrix(),corner);
-		if(-p.z <= best->GetNearClipPlane()) return best;
-		float u = cMath::Abs(p.x * projection.m[0][0] / p.z);
-		float v = cMath::Abs(p.y * projection.m[1][1] / p.z);
-		radius = cMath::Max(radius,cMath::Max(u,v));
-	}
-	while(zoom < 8 && radius * zoom < 0.49f) zoom *= 2;
 	return best;
+}
+
+// Bound the ellipsoids by the solver radius in both world and light space.
+static constexpr float kFlexParticleRadius = 0.1f;
+
+// Project each particle at its own depth. The corners of the world bounds
+// would combine a splash's height with the farthest edge of the pool.
+static float SpotCoverage(cLightSpot* spot, const std::vector<cFlexSurfaceParticle>& particles)
+{
+	const cMatrixf& view = spot->GetViewMatrix();
+	const cMatrixf& projection = spot->GetProjectionMatrix();
+	const float nearClip = spot->GetNearClipPlane();
+	float radius = 0;
+	for(const auto& particle : particles)
+	{
+		const cVector3f p = cMath::MatrixMul(view,particle.mvPosition);
+		if(-p.z + kFlexParticleRadius <= nearClip) continue;
+		const float depth = -p.z - kFlexParticleRadius;
+		if(depth <= nearClip) return 1;
+		const float u = (cMath::Abs(p.x) + kFlexParticleRadius) * projection.m[0][0];
+		const float v = (cMath::Abs(p.y) + kFlexParticleRadius) * projection.m[1][1];
+		radius = cMath::Max(radius,cMath::Max(u,v) / depth);
+		if(radius >= 0.5f) break; // Even a 2x crop would clip the water.
+	}
+	return radius;
 }
 
 cLuxFlexRenderer::cLuxFlexRenderer(iLowLevelGraphics* apGfx) : mpGfx(apGfx)
@@ -337,9 +382,10 @@ void cLuxFlexRenderer::Draw(cRendererCallbackFunctions* f, iPhysicsWorld* world)
 			}
 			if(caustics)
 			{
-				// Include the ellipsoid radii, bounded by the 0.1 m solver radius.
-				spot = SelectSpot(f,lo-cVector3f(0.1f),hi+cVector3f(0.1f),zoom);
+				const cVector3f padding(kFlexParticleRadius);
+				spot = SelectSpot(f,lo-padding,hi+padding);
 				if(spot && !PrepareCaustics(f)) spot = NULL;
+				if(spot) zoom = mpCaustics->UpdateZoom(world,spot,SpotCoverage(spot,particles));
 			}
 			mpBuffer->UpdateData(eVertexElementFlag_Position | eVertexElementFlag_Texture1 |
 				eVertexElementFlag_Texture2 | eVertexElementFlag_Texture3,false);
