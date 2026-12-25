@@ -196,6 +196,10 @@ void main()
 )glsl";
 
 static const char* CompositeFS = R"glsl(#version 120
+#ifdef GL_ARB_shader_texture_lod
+#extension GL_ARB_shader_texture_lod : enable
+uniform float coneSlope;
+#endif
 uniform sampler2D scene, opaqueDepth, surface, thickness;
 uniform vec2 pixel, viewportOrigin;
 uniform bool reflections, useGGX;
@@ -292,9 +296,45 @@ vec3 surfaceNormal(vec2 uv, vec3 p, float invZ, out float coverage, out float co
 	return normalize(cross(vec3(scale.x,0,0) - p * slope.x, vec3(0,scale.y,0) - p * slope.y));
 }
 
+// Approximate the GGX lobe with a cone around the one refined SSR ray.
+// Project the hit footprint into pixels. Grazing angles compress the
+// lobe along one axis, so use the diameter of an equal-area circle.
+#ifdef GL_ARB_shader_texture_lod
+vec3 coneReflection(vec2 uv, float travel, float hitZ, float NoV, vec2 edge)
+{
+	if(coneSlope <= 0.0) return texture2DLod(scene,uv,0.0).rgb;
+	float diameter = coneSlope * travel * projection().y * sqrt(max(NoV,0.0)) / hitZ;
+	vec2 margin = edge / pixel;
+	float width = min(min(diameter,0.10) / pixel.y,min(margin.x,margin.y));
+	if(width <= 1.0) return texture2DLod(scene,uv,0.0).rgb;
+
+	// A planar receiver has linear reciprocal depth, even at grazing
+	// angles. Narrow the footprint if it straddles a foreground edge.
+	vec2 dx = vec2(pixel.x,0.0) * (0.5 * width);
+	vec2 dy = vec2(0.0,pixel.y) * (0.5 * width);
+	float z = sceneDepth(uv);
+	float x = z / sceneDepth(uv + dx) + z / sceneDepth(uv - dx);
+	float y = z / sceneDepth(uv + dy) + z / sceneDepth(uv - dy);
+	float split = max(abs(x-2.0),abs(y-2.0));
+	width *= 1.0 - 0.85 * smoothstep(0.035,0.16,split);
+	return texture2DLod(scene,uv,log2(max(1.0,width))).rgb;
+}
+#endif
+
+// Distorted transmission coordinates can have large derivatives. Never
+// let them choose an implicit mip level when the scene has a mip chain.
+vec3 fullScene(vec2 uv)
+{
+#ifdef GL_ARB_shader_texture_lod
+	return texture2DLod(scene,uv,0.0).rgb;
+#else
+	return texture2D(scene,uv).rgb;
+#endif
+}
+
 // Intersect a reflected view ray with the original opaque depth. Reject
 // discontinuities and fade unreliable edge hits into the environment.
-vec4 traceReflection(vec3 origin, vec3 dir)
+vec4 traceReflection(vec3 origin, vec3 dir, float NoV)
 {
 	float last = 0.0;
 	for(int i = 0; i < 38; ++i)
@@ -322,7 +362,12 @@ vec4 traceReflection(vec3 origin, vec3 dir)
 			vec2 edge = min(uv,1.0 - uv);
 			float fade = smoothstep(0.01,0.105,min(edge.x,edge.y)) *
 				(1.0 - smoothstep(0.02,0.16,abs(-hit.z - sceneDepth(uv))));
-			return vec4(texture2D(scene,uv).rgb,fade);
+			if(fade <= 0.0) return vec4(0.0);
+#ifdef GL_ARB_shader_texture_lod
+			return vec4(coneReflection(uv,hi,-hit.z,NoV,edge),fade);
+#else
+			return vec4(fullScene(uv),fade);
+#endif
 		}
 		last = distance;
 	}
@@ -422,8 +467,8 @@ void main()
 	float fraction = startGap / (startGap - min(endGap,0.0));
 	through = mix(uv,through,coverage * fraction);
 	if(sceneDepth(through) < z) through = uv;
-	vec3 background = texture2D(scene,uv).rgb;
-	vec3 transmitted = texture2D(scene,through).rgb;
+	vec3 background = fullScene(uv);
+	vec3 transmitted = fullScene(through);
 	vec3 transmittance = exp(-vec3(1.55,0.62,0.42) * t);
 
 	// Use the room light within its bounds, falling back to an estimate
@@ -439,7 +484,7 @@ void main()
 	vec4 reflection = vec4(0.0);
 	// A one-sided normal fit near the silhouette is too uncertain for a
 	// sharp reflected ray. Let the environment take over smoothly there.
-	if(reflections && confidence > 0.0) reflection = traceReflection(p + normal * 0.018,ray);
+	if(reflections && confidence > 0.0) reflection = traceReflection(p + normal * 0.018,ray,NoV);
 	color = mix(color,mix(environment,reflection.rgb,reflection.a * confidence),fresnel);
 
 	vec3 skyLight = normalize(vec3(-0.34,1.0,0.28));

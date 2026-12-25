@@ -666,7 +666,30 @@ void cLuxFlexRenderer::DrawSurface(cRendererCallbackFunctions* f, const cFlexSet
 	f->SetTexture(2,tex[cTargets::Depth]);
 	f->SetTexture(3,tex[cTargets::Thickness]);
 	program = mComposite.mpProgram;
+
+	// Filter only the private scene copy. A missing explicit-LOD extension
+	// removes the uniform at compile time, preserving the sharp path.
+	const int slopeId = program->GetVariableId("coneSlope");
+	const bool cone = slopeId >= 0 && settings.mbScreenSpaceReflections &&
+		settings.mbGGX && settings.mfSurfaceRoughness > 0;
+	if(cone)
+	{
+		// The caustic resolve is complete and color is no longer a draw
+		// target. The texture helpers bind on the active unit.
+		f->SetTexture(0,NULL);
+		mpGfx->SetActiveTextureUnit(0);
+		color->SetUseMipMaps(true);
+		color->AutoGenerateMipmaps();
+		color->SetFilter(eTextureFilter_Trilinear);
+		f->SetTexture(0,color);
+	}
 	f->SetProgram(program);
+	if(slopeId >= 0)
+	{
+		// A bilinear footprint spans two texels at the selected mip.
+		const float r = settings.mfSurfaceRoughness;
+		program->SetFloat(slopeId,cone ? 0.5f * r * r : 0.f);
+	}
 	program->SetVec2f(program->GetVariableId("pixel"),pixel);
 	program->SetVec2f(program->GetVariableId("viewportOrigin"),origin);
 	program->SetInt(program->GetVariableId("reflections"),settings.mbScreenSpaceReflections ? 1 : 0);
@@ -674,6 +697,13 @@ void cLuxFlexRenderer::DrawSurface(cRendererCallbackFunctions* f, const cFlexSet
 	program->SetFloat(program->GetVariableId("surfaceRoughness"),settings.mfSurfaceRoughness);
 	SetFluidLight(f,program);
 	f->DrawQuad(cVector3f(-1,-1,0),cVector2f(2,2));
+	if(cone)
+	{
+		// The next caustic pass must not auto-generate on FBO unbind.
+		mpGfx->SetActiveTextureUnit(0);
+		color->SetUseMipMaps(false);
+		color->SetFilter(eTextureFilter_Bilinear);
+	}
 }
 
 bool cLuxFlexRenderer::PrepareBuffer(int count, bool axes)

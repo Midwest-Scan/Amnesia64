@@ -144,7 +144,7 @@ embedded in the executable. These settings only affect how the fluid looks.
 | `ScreenSpaceReflections` | Set to `false` to skip reflection tracing while keeping refraction, absorption and highlights. |
 | `Caustics` | Set to `false` to skip spotlight caustics. This works independently of reflections. |
 | `GGX` | Enables Cook–Torrance highlights and exact air–water Fresnel reflectance. Set to `false` to restore the previous Phong highlights and reflection curve. |
-| `SurfaceRoughness` | GGX roughness from `0` to `1`, default `0.18`. Larger values broaden the point light and sky highlights. Values below `0.1` use the same sharpest highlight for numerical stability. |
+| `SurfaceRoughness` | GGX roughness from `0` to `1`, default `0.18`. Larger values broaden highlights and soften screen-space reflections. Zero keeps reflections sharp. Only the highlights use a minimum roughness of `0.1` for numerical stability. |
 | `Smoothing` | FleX position smoothing from `0` to `1`. Zero uses the original particle centers. The screen-space depth filter still runs. |
 | `AnisotropyScale` | Nonnegative FleX scale for the three particle axes. Zero uses spherical samples. The renderer limits extreme shapes to keep the surface stable. |
 
@@ -157,8 +157,15 @@ reflections. The surface represents the front layer of the fluid.
 
 With GGX enabled, reflection and refraction use a water refractive index of
 1.333. At normal incidence the surface reflects about 2% of the light.
-Reflectance increases toward grazing angles. Roughness changes the highlights
-while screen-space reflections still trace a single sharp ray.
+Reflectance increases toward grazing angles.
+
+For rough reflections, Lux traces one ray and samples a mipmap of the lit
+scene at the hit point. Roughness, ray travel distance and viewing angle
+determine the size of the reflection cone. Lux narrows the filter near
+depth discontinuities to limit color bleeding. Refraction stays at full
+resolution. The renderer skips mipmap generation when GGX or SSR is off,
+roughness is zero, or the driver lacks `GL_ARB_shader_texture_lod`.
+Drivers without that extension retain sharp screen-space reflections.
 
 Caustics use one visible spotlight overlapping the liquid, favoring brighter,
 closer lights. Point and box lights still illuminate the room normally.
