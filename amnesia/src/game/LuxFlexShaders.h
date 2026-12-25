@@ -135,27 +135,57 @@ void main()
 	float radius = clamp(scale * gl_ProjectionMatrix[1][1] * 0.5 / (pixel.y * z), 2.0, 35.0);
 	float sum = 0.0, weights = 1.0;
 	float first = 0.0, second = 0.0, moment = 0.0;
-	for(int i = -14; i <= 14; ++i)
+	if(lightPass)
 	{
-		if(i == 0) continue;
-		// Only sample texel centres. Interpolating across a zero (empty)
-		// texel invents a surface behind the silhouette.
-		float offset = lightPass ? float(i) : sign(float(i)) * floor(1.45 * abs(float(i)) + 0.5);
-		float x = offset / radius;
-		vec2 tap = (gl_FragCoord.xy + direction * offset) * pixel;
-		if(any(lessThan(tap,vec2(0.0))) || any(greaterThan(tap,vec2(1.0)))) continue;
-		float value = texture2D(surface,tap).r;
-		if(value <= 0.0) continue;
-		float limit = 0.12 + min(1.4, abs(x) * scale * min(16.0,2.0 + z * 2.0));
-		if(lightPass) limit = 0.12 + 0.15 * abs(x);
-		float dz = abs(value - center) * z / value;
-		float weight = exp(-2.8 * x*x) * (1.0 - smoothstep(0.45 * limit, limit, dz));
-		float delta = (value - center) * weight;
-		sum += delta;
-		weights += weight;
-		first += weight * offset;
-		second += weight * offset * offset;
-		moment += delta * offset;
+		// Opposite taps share a spatial weight but keep separate depth tests.
+		for(int i = 1; i <= 14; ++i)
+		{
+			// Beyond three radii the Gaussian weight is below 1.2e-11.
+			float offset = float(i);
+			if(offset > 3.0 * radius) break;
+			float x = offset / radius;
+			vec2 offsetPixels = direction * offset;
+			vec2 plus = (gl_FragCoord.xy + offsetPixels) * pixel;
+			vec2 minus = (gl_FragCoord.xy - offsetPixels) * pixel;
+			vec2 values = vec2(texture2D(surface,plus).r,texture2D(surface,minus).r);
+			// Treat out-of-bounds samples like dry texels. The guarded
+			// depth difference gives both zero weight.
+			if(any(greaterThan(plus,vec2(1.0)))) values.x = 0.0;
+			if(any(lessThan(minus,vec2(0.0)))) values.y = 0.0;
+			float limit = 0.12 + 0.15 * x;
+			vec2 dz = abs(values - center) * z / max(values,vec2(1e-12));
+			vec2 w = exp(-2.8 * x*x) * (1.0 - smoothstep(0.45 * limit, limit, dz));
+			vec2 delta = (values - center) * w;
+			sum += delta.x + delta.y;
+			weights += w.x + w.y;
+			first += (w.x - w.y) * offset;
+			second += (w.x + w.y) * offset * offset;
+			moment += (delta.x - delta.y) * offset;
+		}
+	}
+	else
+	{
+		for(int i = -14; i <= 14; ++i)
+		{
+			if(i == 0) continue;
+			// Only sample texel centres. Interpolating across a zero (empty)
+			// texel invents a surface behind the silhouette.
+			float offset = sign(float(i)) * floor(1.45 * abs(float(i)) + 0.5);
+			float x = offset / radius;
+			vec2 tap = (gl_FragCoord.xy + direction * offset) * pixel;
+			if(any(lessThan(tap,vec2(0.0))) || any(greaterThan(tap,vec2(1.0)))) continue;
+			float value = texture2D(surface,tap).r;
+			if(value <= 0.0) continue;
+			float limit = 0.12 + min(1.4, abs(x) * scale * min(16.0,2.0 + z * 2.0));
+			float dz = abs(value - center) * z / value;
+			float weight = exp(-2.8 * x*x) * (1.0 - smoothstep(0.45 * limit, limit, dz));
+			float delta = (value - center) * weight;
+			sum += delta;
+			weights += weight;
+			first += weight * offset;
+			second += weight * offset * offset;
+			moment += delta * offset;
+		}
 	}
 	// A truncated kernel shifts the apparent depth inward along a slope.
 	// Evaluate its local line at the centre to keep grazing rims continuous.

@@ -25,37 +25,43 @@ float distanceToScene(vec3 point)
 	// Treat an exit as the far end of the search interval. The final
 	// depth tolerance still rejects any point that remains outside.
 	const float outsideView = 1e5;
-	if(point.z >= -0.01) return outsideView;
-	vec2 uv = 0.5 - 0.5 * point.xy * vec2(camera[0][0],camera[1][1]) / point.z;
-	if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0)))) return outsideView;
+	vec2 proj = vec2(camera[0][0],camera[1][1]);
+	vec2 uv = 0.5 - 0.5 * point.xy * proj / min(point.z,-0.01);
+	bool outside = point.z >= -0.01 || any(lessThan(uv,vec2(0.0))) ||
+	               any(greaterThan(uv,vec2(1.0)));
 	float depth = texture2D(opaqueDepth,uv).r;
-	return -point.z - camera[3][2] / (2.0 * depth - 1.0 + camera[2][2]);
+	return outside ? outsideView : -point.z - camera[3][2] / (2.0 * depth - 1.0 + camera[2][2]);
 }
 
 // Keep the first crossing. A depth jump at the edge of a prop can change
 // the sign without a hit, so require the refined point to touch the surface.
-float intersectScene(vec3 origin, vec3 direction)
+float intersectScene(vec3 origin, vec3 direction, float gap)
 {
 	float lo = 0.0;
-	float gap = distanceToScene(origin);
 	for(int i = 1; i <= 14; ++i)
 	{
 		float k = float(i);
 		float hi = k * (0.025 + k * 0.019);
-		float next = distanceToScene(origin + direction * hi);
-		if(next >= 0.0 && gap < 0.0)
+		float hiGap = distanceToScene(origin + direction * hi);
+		if(hiGap >= 0.0 && gap < 0.0)
 		{
 			for(int j = 0; j < 6; ++j)
 			{
 				float mid = (lo + hi) * 0.5;
-				if(distanceToScene(origin + direction * mid) >= 0.0) hi = mid;
+				float midGap = distanceToScene(origin + direction * mid);
+				if(midGap >= 0.0)
+				{
+					hi = mid;
+					hiGap = midGap;
+				}
 				else lo = mid;
 			}
-			vec3 point = origin + direction * hi;
-			return distanceToScene(point) < max(0.018,-0.006 * point.z) ? hi : -1.0;
+			// hiGap already belongs to the final upper endpoint.
+			float hitZ = origin.z + direction.z * hi;
+			return hiGap < max(0.018,-0.006 * hitZ) ? hi : -1.0;
 		}
 		lo = hi;
-		gap = next;
+		gap = hiGap;
 	}
 	return -1.0;
 }
@@ -83,10 +89,12 @@ void main()
 	vec2 scale = 2.0 * h.x / proj;
 	vec3 n = normalize(cross(vec3(scale.x,0,0)-p*slope.x,vec3(0,scale.y,0)-p*slope.y));
 	vec3 ray = normalize(d);
-	float direct = intersectScene(origin,mat3(lightToView)*ray);
+	// Both paths start at the same surface sample.
+	float gap = distanceToScene(origin);
+	float direct = intersectScene(origin,mat3(lightToView)*ray,gap);
 	if(direct <= 0.008) return;
 	vec3 bent = refract(ray,n,1.0/1.333);
-	float t = intersectScene(origin,mat3(lightToView)*bent);
+	float t = intersectScene(origin,mat3(lightToView)*bent,gap);
 	vec3 hit = p + t * bent;
 	if(t <= 0.008 || hit.z >= -0.01) return;
 	// The straight endpoint lies on the incident ray, so only depth is needed.
@@ -203,6 +211,36 @@ float sceneDepth(vec2 uv)
 	return gl_ProjectionMatrix[3][2] / (2.0*d - 1.0 + gl_ProjectionMatrix[2][2]);
 }
 
+float filteredEnergy(vec2 uv, float z)
+{
+	vec2 dx = vec2(pixel.x,0.0), dy = vec2(0.0,pixel.y);
+	vec2 diagonal = dx - dy;
+	vec4 sides = vec4(sceneDepth(uv+dx),sceneDepth(uv-dx),sceneDepth(uv+dy),sceneDepth(uv-dy));
+	vec4 corners = vec4(sceneDepth(uv+pixel),sceneDepth(uv-pixel),
+	                    sceneDepth(uv+diagonal),sceneDepth(uv-diagonal));
+	vec4 limit = vec4(max(0.02,0.01*z));
+	vec4 sideDiff = abs(sides - z), cornerDiff = abs(corners - z);
+
+	// Four bilinear samples reproduce the 3x3 [1,2,1] tent when all
+	// nine texels belong to the same receiver.
+	if(all(lessThanEqual(max(sideDiff,cornerDiff),limit)))
+	{
+		vec2 a = 0.5 * pixel, b = 0.5 * diagonal;
+		return 0.25 * (texture2D(energy,uv+a).r + texture2D(energy,uv-a).r +
+		               texture2D(energy,uv+b).r + texture2D(energy,uv-b).r);
+	}
+
+	// At depth breaks exclude individual taps and renormalize the rest.
+	vec4 sideWeights = 2.0 * step(sideDiff,limit);
+	vec4 cornerWeights = step(cornerDiff,limit);
+	vec4 sideEnergy = vec4(texture2D(energy,uv+dx).r,texture2D(energy,uv-dx).r,
+	                       texture2D(energy,uv+dy).r,texture2D(energy,uv-dy).r);
+	vec4 cornerEnergy = vec4(texture2D(energy,uv+pixel).r,texture2D(energy,uv-pixel).r,
+	                         texture2D(energy,uv+diagonal).r,texture2D(energy,uv-diagonal).r);
+	float sum = 4.0 * texture2D(energy,uv).r + dot(sideWeights,sideEnergy) + dot(cornerWeights,cornerEnergy);
+	return sum / (4.0 + dot(sideWeights + cornerWeights,vec4(1.0)));
+}
+
 void main()
 {
 	vec2 uv = gl_FragCoord.xy * pixel;
@@ -218,18 +256,7 @@ void main()
 	   any(greaterThan(spot.xyz,vec3(spot.w)))) discard;
 	if(hasShadow && shadow2DProj(shadow,spot).r < 0.5) discard;
 
-	// Smooth subpixel folds without spreading light onto another surface.
-	float sum = 0.0, weights = 0.0;
-	for(int y=-1; y<=1; ++y)
-	for(int x=-1; x<=1; ++x)
-	{
-		vec2 tap = uv + vec2(x,y) * pixel;
-		float w = (2.0-abs(float(x))) * (2.0-abs(float(y)));
-		if(abs(sceneDepth(tap) - z) > max(0.02,0.01*z)) continue;
-		sum += w * texture2D(energy,tap).r;
-		weights += w;
-	}
-	float focus = clamp(sum / max(weights,1.0),-1.0,4.0);
+	float focus = clamp(filteredEnergy(uv,z),-1.0,4.0);
 	// Fade the signed lighting correction where the frame cuts off the wavefront.
 	vec2 margin = min(uv,1.0 - uv) / pixel;
 	focus *= smoothstep(0.0,0.05 / pixel.y,min(margin.x,margin.y));
