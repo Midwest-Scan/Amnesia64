@@ -146,7 +146,11 @@ void main()
 	bool useDirect = reference && path.w > 0.0;
 	vec3 hit = useDirect ? direct : path.xyz;
 	landing = hit.xy / max(-hit.z,0.01);
-	gl_Position = hit.z < 0.0 ? camera * (lightToView * vec4(hit,1.0)) : vec4(0.0,0.0,0.0,1.0);
+
+	// A missing ray has no footprint. Clip it behind the near plane with
+	// zero XY and W so clipped edges project onto their valid endpoints.
+	// This avoids rasterizing long triangles toward the screen centre.
+	gl_Position = path.w > 0.0 ? camera * (lightToView * vec4(hit,1.0)) : vec4(0.0,0.0,-1.0,0.0);
 }
 )glsl";
 
