@@ -116,6 +116,10 @@ namespace hpl {
 		// Newton bodies drive FleX colliders one way. Fluid and FleX rigid
 		// bodies share a solver, but clearing fluid preserves map instances.
 		static constexpr float FlexSpacing = 0.065f;
+		// Capacity is fixed once the solver or mesh cache has been created.
+		bool SetFlexSettings(const cFlexSettings& aSettings);
+		const cFlexSettings& GetFlexSettings() const { return mFlexSettings; }
+
 		bool EmitFlexFluid(const cVector3f& avCenter, const cVector3f& avVelocity, int alSide);
 		void ClearFlexParticles();
 		const std::vector<cVector3f>& GetFlexParticles() const;
@@ -316,6 +320,7 @@ namespace hpl {
 		bool mbSaveContactPoints;
 
 	private:
+		cFlexSettings mFlexSettings;
 		std::unique_ptr<iFlexWorld> mpFlex;
 		std::unique_ptr<cFlexBindings> mpFlexBindings;
 	};

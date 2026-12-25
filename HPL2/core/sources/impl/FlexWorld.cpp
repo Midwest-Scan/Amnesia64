@@ -103,7 +103,8 @@ namespace flex {
 	class cWorldSolver final : public iFlexWorld
 	{
 	public:
-		explicit cWorldSolver(const std::shared_ptr<cRuntime>& runtime) : mpApi(runtime) {}
+		cWorldSolver(const std::shared_ptr<cRuntime>& runtime, int maxParticles)
+			: mpApi(runtime), mlMaxParticles(maxParticles) {}
 
 		~cWorldSolver() override
 		{
@@ -116,11 +117,11 @@ namespace flex {
 		{
 			NvFlexSolverDesc desc;
 			mpApi->SetSolverDescDefaults(&desc);
-			desc.maxParticles = MaxParticles;
+			desc.maxParticles = mlMaxParticles;
 			desc.maxDiffuseParticles = 0;
-			desc.maxNeighborsPerParticle = 96;
+			desc.maxNeighborsPerParticle = cFlexSettings::MaxNeighborsPerParticle;
 			mpSolver = mpApi->CreateSolver(mpApi->mpLibrary, &desc);
-			if(!mpSolver || !mReadback.Reserve(*mpApi, MaxParticles)) return false;
+			if(!mpSolver || !mReadback.Reserve(*mpApi, mlMaxParticles)) return false;
 
 			// In metres. Leave numPlanes zero: even the floor comes from Newton.
 			mParams.numIterations = 4;
@@ -128,7 +129,6 @@ namespace flex {
 			mParams.fluidRestDistance = mParams.solidRestDistance = iPhysicsWorld::FlexSpacing;
 			mParams.collisionDistance = 0.5f * mParams.fluidRestDistance;
 			mParams.shapeCollisionMargin = 0.5f * mParams.collisionDistance;
-			mParams.dynamicFriction = 0.1f;
 			mParams.maxSpeed = 15;
 			mParams.maxAcceleration = 100;
 			mParams.buoyancy = 1;
@@ -143,12 +143,13 @@ namespace flex {
 		bool Emit(const cVector3f& center, const cVector3f& velocity, int side) override
 		{
 			const int first = static_cast<int>(mvParticles.size());
-			const int count = side * side * side;
-			if(first + count + mlRigidParticles > MaxParticles)
+			const int available = mlMaxParticles - first - mlRigidParticles;
+			if(side <= 0 || side > available / side / side)
 			{
-				Warning("FleX capacity reached (%d particles).\n", MaxParticles);
+				Warning("FleX capacity reached (%d particles, %d available).\n", mlMaxParticles, available);
 				return false;
 			}
+			const int count = side * side * side;
 
 			const float spacing = iPhysicsWorld::FlexSpacing;
 			// Match the rigid bodies' kg units at a reference density of 1000 kg/m^3.
@@ -179,14 +180,14 @@ namespace flex {
 		int AddRigid(const std::vector<cVector3f>& samples, const cMatrixf& transform,
 					 float mass, float stiffness) override
 		{
-			if(samples.size() < 4 || samples.size() > MaxParticles - mlRigidParticles - mvParticles.size()
+			if(samples.size() < 4 || samples.size() > mlMaxParticles - mlRigidParticles - mvParticles.size()
 				|| !std::isfinite(mass) || mass <= 0 || !(stiffness > 0 && stiffness <= 1)
 				|| mlNextHandle == (std::numeric_limits<int>::max)()) return 0;
 			const int count = static_cast<int>(samples.size());
 			cRigid rigid;
 			rigid.invMass = count / mass;
 			if(!std::isfinite(rigid.invMass)) return 0;
-			rigid.first = MaxParticles - mlRigidParticles - count;
+			rigid.first = mlMaxParticles - mlRigidParticles - count;
 			rigid.stiffness = stiffness;
 			rigid.center = cVector3f(0);
 			for(const auto& v : samples) rigid.center += v;
@@ -211,8 +212,8 @@ namespace flex {
 
 			// Reserve compaction scratch before accepting a second rigid, so
 			// removing any body later never needs to allocate or stall for a map.
-			if(!mRigids.empty() && (!mMovePositions.Reserve(*mpApi, MaxParticles)
-				|| !mMoveVelocities.Reserve(*mpApi, MaxParticles))) return 0;
+			if(!mRigids.empty() && (!mMovePositions.Reserve(*mpApi, mlMaxParticles)
+				|| !mMoveVelocities.Reserve(*mpApi, mlMaxParticles))) return 0;
 			if(!PlaceRigid(rigid, transform)) return 0;
 			const int handle = mlNextHandle++;
 			mRigids.emplace(handle, std::move(rigid));
@@ -299,7 +300,7 @@ namespace flex {
 			auto it = mRigids.find(handle);
 			if(it == mRigids.end()) return;
 			if(mlHeldRigid == handle) SetHeldRigid(0, nullptr);
-			const int first = MaxParticles - mlRigidParticles;
+			const int first = mlMaxParticles - mlRigidParticles;
 			const int hole = it->second.first;
 			const int count = static_cast<int>(it->second.rest.size());
 			if(first < hole)
@@ -328,6 +329,8 @@ namespace flex {
 			mpApi->SetActiveCount(mpSolver, mlRigidParticles + static_cast<int>(mvParticles.size()));
 			const cVector3f gravity = world.GetGravity();
 			for(int i = 0; i < 3; ++i) mParams.gravity[i] = gravity.v[i];
+			mParams.staticFriction = world.GetFlexSettings().mfStaticFriction;
+			mParams.dynamicFriction = world.GetFlexSettings().mfDynamicFriction;
 			mpApi->SetParams(mpSolver, &mParams);
 			mpApi->UpdateSolver(mpSolver, dt, 3, false);
 
@@ -408,10 +411,10 @@ namespace flex {
 			// Active indices list rigids first, then the dense fluid prefix.
 			// Emission and clearing change only the active count. Rebuild the
 			// phase and constraint arrays once after any batch of adds/removals.
-			std::vector<int> active(MaxParticles);
-			for(int i = 0; i < MaxParticles; ++i)
-				active[i] = i < mlRigidParticles ? MaxParticles - mlRigidParticles + i : i - mlRigidParticles;
-			std::vector<int> phases(MaxParticles, NvFlexMakePhase(0, eNvFlexPhaseSelfCollide | eNvFlexPhaseFluid));
+			std::vector<int> active(mlMaxParticles);
+			for(int i = 0; i < mlMaxParticles; ++i)
+				active[i] = i < mlRigidParticles ? mlMaxParticles - mlRigidParticles + i : i - mlRigidParticles;
+			std::vector<int> phases(mlMaxParticles, NvFlexMakePhase(0, eNvFlexPhaseSelfCollide | eNvFlexPhaseFluid));
 			int group = 0;
 			mRigidOffsets.data.push_back(0);
 			for(const auto& entry : mRigids)
@@ -637,6 +640,7 @@ namespace flex {
 
 		// Declared first so the SDK outlives all buffers.
 		std::shared_ptr<cRuntime> mpApi;
+		const int mlMaxParticles;
 		NvFlexSolver* mpSolver = nullptr;
 		NvFlexParams mParams = {};
 		std::vector<cVector3f> mvParticles;
@@ -667,14 +671,15 @@ namespace flex {
 	};
 }
 
-	std::unique_ptr<iFlexWorld> iFlexWorld::Create()
+	std::unique_ptr<iFlexWorld> iFlexWorld::Create(int maxParticles)
 	{
+		if(maxParticles < 1 || maxParticles > cFlexSettings::ParticleLimit) return nullptr;
 		auto runtime = flex::cRuntime::Acquire();
 		if(!runtime) return nullptr;
-		auto solver = std::make_unique<flex::cWorldSolver>(runtime);
+		auto solver = std::make_unique<flex::cWorldSolver>(runtime, maxParticles);
 		if(!solver->Init())
 		{
-			Warning("FleX solver creation failed.\n");
+			Warning("FleX solver creation failed for %d particles.\n", maxParticles);
 			return nullptr;
 		}
 		return solver;
@@ -684,7 +689,7 @@ namespace flex {
 #else
 
 namespace hpl {
-	std::unique_ptr<iFlexWorld> iFlexWorld::Create()
+	std::unique_ptr<iFlexWorld> iFlexWorld::Create(int)
 	{
 		Warning("FleX unavailable. Run HPL2/dependencies/Setup-FleX.ps1 and rebuild x64.\n");
 		return nullptr;

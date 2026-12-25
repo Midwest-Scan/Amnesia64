@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "impl/FlexMesh.h"
-#include "impl/FlexWorld.h"
 #include "graphics/Mesh.h"
 #include "graphics/SubMesh.h"
 #include "graphics/VertexBuffer.h"
@@ -126,7 +125,8 @@ namespace hpl {
 			return weight > 0 || (weight == 0 && (a.y < b.y || (a.y == b.y && a.x < b.x)));
 		}
 
-		const char* Sample(const std::vector<cTriangle>& triangles, float expansion, std::vector<cVector3f>& out)
+		const char* Sample(const std::vector<cTriangle>& triangles, float expansion, int maxParticles,
+			std::vector<cVector3f>& out)
 		{
 			cVector3f lower = triangles.front().p[0], upper = lower;
 			for(const auto& t : triangles)
@@ -187,7 +187,7 @@ namespace hpl {
 				{
 					while(i < column.size() && column[i] <= origin.z + z*Spacing) ++i;
 					if(i % 2 == 0) continue;
-					if(++count > iFlexWorld::MaxParticles) return "mesh exceeds solver particle capacity";
+					if(++count > maxParticles) return "mesh exceeds solver particle capacity";
 					solid[(z+1)*plane + (y+1)*row + x+1] = 1;
 				}
 			}
@@ -245,7 +245,7 @@ namespace hpl {
 		std::vector<cTriangle> triangles;
 		std::vector<cVector3f> particles;
 		if(const char* why = ReadGeometry(*mesh, scale, triangles)) error = why;
-		else if(const char* why = Sample(triangles, expansion, particles)) error = why;
+		else if(const char* why = Sample(triangles, expansion, mlMaxParticles, particles)) error = why;
 		if(!error.empty()) return nullptr;
 		return &mSamples.emplace(std::move(key), std::move(particles)).first->second;
 	}

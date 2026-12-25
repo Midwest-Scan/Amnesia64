@@ -24,7 +24,7 @@ inline void RunFlexMeshTests()
 	auto* vb = hplNew(cVertexBufferOGL_Array, (nullptr, eVertexBufferDrawType_Tri,
 		eVertexBufferUsageType_Static, 36, 36));
 	mesh.CreateSubMesh("Cube")->SetVertexBuffer(vb);
-	cFlexMeshCache cache;
+	cFlexMeshCache cache(cFlexSettings::DefaultMaxParticles);
 	tString error;
 	auto reject = [&](const cVector3f& scale, float expansion, const char* reason)
 	{
@@ -49,7 +49,15 @@ inline void RunFlexMeshTests()
 	reject(1, -0.5f * spacing, "Collapsing expansion accepted");
 	reject(1, std::numeric_limits<float>::quiet_NaN(), "NaN expansion accepted");
 	reject(0.1f, 0, "Sub-resolution geometry accepted");
-	reject(10, 0, "Oversized particle cluster accepted");
+	// The same 30x30x30 fill should fit exactly in a larger world.
+	reject(7.5f, 0, "Oversized particle cluster accepted");
+	cFlexMeshCache large(27000);
+	const auto* largeFill = large.Get(&mesh, 7.5f, 0, error);
+	if(!largeFill || largeFill->size() != 27000)
+		throw std::runtime_error("Mesh filling ignored the increased particle limit");
+	cFlexMeshCache small(63);
+	if(small.Get(&mesh, 1, 0, error) || error.empty() || small.Size())
+		throw std::runtime_error("Mesh filling ignored the reduced particle limit");
 	reject(1000, 0, "Oversized sampling grid accepted");
 	auto* indices = vb->GetIndices();
 	indices[0] = 36;

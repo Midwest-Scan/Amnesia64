@@ -21,10 +21,23 @@
 #define HPL_PHYSICS_TYPES_H
 
 #include "math/MathTypes.h"
+#include <climits>
 
 namespace hpl {
 
 	//-----------------------------------------
+
+	struct cFlexSettings
+	{
+		static constexpr int DefaultMaxParticles = 16000;
+		static constexpr int MaxNeighborsPerParticle = 96;
+		// Keep the neighbor index buffer's byte count within a signed 32-bit size.
+		static constexpr int ParticleLimit = INT_MAX / (MaxNeighborsPerParticle * sizeof(int));
+
+		int mlMaxParticles = DefaultMaxParticles;
+		float mfStaticFriction = 0.4f;
+		float mfDynamicFriction = 0.4f;
+	};
 
 	enum eCollideShapeType
 	{

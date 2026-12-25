@@ -19,6 +19,9 @@
 
 #include "LuxBase.h"
 
+#include <limits>
+#include <sstream>
+
 #include "LuxInputHandler.h"
 
 #include "LuxMapHandler.h"
@@ -1093,6 +1096,25 @@ void cLuxBase::SaveConfig()
 
 //-----------------------------------------------------------------------
 
+// GetFloat and GetInt silently turn malformed values into zero. Zero friction
+// is intentional, so retain the individual default on an invalid override.
+template<class T>
+static void ReadFlexSetting(cConfigFile* config, const char* name, T& setting,
+	T minimum = 0, T maximum = (std::numeric_limits<T>::max)())
+{
+	const tString text = config->GetString("FleX", name, "");
+	if(text.empty()) return;
+
+	std::istringstream input(text);
+	T value;
+	if((input >> value) && (input >> std::ws).eof() && value >= minimum && value <= maximum)
+		setting = value;
+	else
+		Warning("Invalid FleX %s '%s' in game.cfg, using %g.\n", name, text.c_str(), static_cast<double>(setting));
+}
+
+//-----------------------------------------------------------------------
+
 bool cLuxBase::InitEngine()
 {
 	//////////////////////////////////////////////////////////////////
@@ -1172,6 +1194,12 @@ bool cLuxBase::InitEngine()
 	mpEngine->GetResources()->LoadResourceDirsFile(msResourceConfigPath);
 #endif
 
+	// A map can allocate its solver while loading the first .flex placement.
+	cFlexSettings flex;
+	ReadFlexSetting(mpGameCfg, "MaxParticles", flex.mlMaxParticles, 1, cFlexSettings::ParticleLimit);
+	ReadFlexSetting(mpGameCfg, "StaticFriction", flex.mfStaticFriction);
+	ReadFlexSetting(mpGameCfg, "DynamicFriction", flex.mfDynamicFriction);
+	mpEngine->GetPhysics()->SetFlexSettings(flex);
 	mpEngine->GetPhysics()->LoadSurfaceData(msMaterialConfigPath);
 
 	/////////////////////////

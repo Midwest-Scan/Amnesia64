@@ -87,6 +87,7 @@ namespace hpl {
 	iPhysicsWorld* cPhysics::CreateWorld(bool abAddSurfaceData)
 	{
 		iPhysicsWorld * pWorld = mpLowLevelPhysics->CreateWorld();
+		pWorld->SetFlexSettings(mFlexSettings);
 		mlstWorlds.push_back(pWorld);
 
 		if(abAddSurfaceData)

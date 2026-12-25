@@ -106,10 +106,34 @@ or trigger scripted prop interactions or collision effects.
 Saves restore placements by ID with their position and rotation. A held box
 reloads at rest with the player's hands free. Fluid is transient.
 
+### FleX settings
+
+Lux uses these defaults when the game's `config/game.cfg` has no FleX section.
+To tune them, add this top-level element and restart Lux. Each attribute is
+optional. A missing or invalid value falls back to its own default.
+
+```xml
+<FleX MaxParticles="16000" StaticFriction="0.4" DynamicFriction="0.4" />
+```
+
+`MaxParticles` sets the number of slots shared by fluid and rigid bodies in
+each physics world. For example, set it to `32000` to double the budget.
+The solver reserves memory when the first body or fluid is created. Larger
+budgets use more GPU and host memory even when only a few particles are active.
+The engine accepts whole numbers from 1 to 5,592,405 to keep neighbor buffer
+sizes within a signed 32-bit byte count. Available memory can limit the
+practical size further.
+
+Static friction resists the start of sliding. Dynamic friction slows a sliding
+body. Both accept finite, nonnegative numbers, including zero. They apply
+to FleX rigid bodies and fluid touching Newton collision
+geometry. Newton material properties and friction between FleX particles
+remain unchanged.
+
 ### Fluid controls
 
 During gameplay, aim into open space and press **F6** to launch 1,000 particles
-at 3.8 m/s. Fluid and rigid bodies share 16,000 particle slots per world.
+at 3.8 m/s. If fewer than 1,000 slots are free, the entire emission is skipped.
 **F7** clears fluid and preserves rigid bodies and their motion. Only fluid
 particles appear as blue spheres.
 
@@ -135,6 +159,6 @@ MSBuild.exe HPL2\tests\FlexSmoke.vcxproj /t:Run /p:Configuration=Release /p:Plat
 ```
 
 The test covers XML validation, mesh sampling, cache reuse, pivot transforms,
-throw velocity, spin, holder collision filtering, fluid and rigid collisions,
-removal during motion, clearing, restarting and capacity. It requires no game
-assets or window.
+throw velocity, spin, sliding friction, holder collision filtering, fluid and
+rigid collisions, removal during motion, clearing, restarting and capacity.
+It requires no game assets or window.

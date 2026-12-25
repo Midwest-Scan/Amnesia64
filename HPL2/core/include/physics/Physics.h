@@ -25,6 +25,7 @@
 #include "engine/Updateable.h"
 #include "system/SystemTypes.h"
 #include "physics/PhysicsMaterial.h"
+#include "physics/PhysicsTypes.h"
 #include "haptic/HapticTypes.h"
 
 namespace hpl {
@@ -73,6 +74,7 @@ namespace hpl {
 
 		iPhysicsWorld* CreateWorld(bool abAddSurfaceData);
 		void DestroyWorld(iPhysicsWorld* apWorld);
+		void SetFlexSettings(const cFlexSettings& aSettings){ mFlexSettings = aSettings; }
 
 		cSurfaceData *CreateSurfaceData(const tString& asName);
 		cSurfaceData *GetSurfaceData(const tString& asName);
@@ -106,6 +108,7 @@ namespace hpl {
 		cResources *mpResources;
 
 		tPhysicsWorldList mlstWorlds;
+		cFlexSettings mFlexSettings;
 		tSurfaceDataMap m_mapSurfaceData;
 
 		tPhysicsImpactCountList mlstImpactCounts;

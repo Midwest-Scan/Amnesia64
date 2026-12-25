@@ -115,9 +115,37 @@ namespace
 		Check(!asset.Parse(&root, error), "Invalid mesh type accepted");
 	}
 
+	void CheckCapacity(cPhysicsWorldNewton& world)
+	{
+		const cFlexSettings defaults = world.GetFlexSettings();
+		Check(defaults.mlMaxParticles == 16000, "Unexpected default particle budget");
+		auto settings = defaults;
+		for(int invalid : {0, -1, (std::numeric_limits<int>::max)()})
+		{
+			settings.mlMaxParticles = invalid;
+			Check(!world.SetFlexSettings(settings), "Invalid capacity accepted");
+		}
+		settings.mlMaxParticles = 1001;
+		Check(world.SetFlexSettings(settings), "Could not reduce capacity");
+		Check(world.EmitFlexFluid(cVector3f(0, 3, 0), 0, 10), "Could not emit into reduced solver");
+		Check(!world.SetFlexSettings(defaults), "Changed capacity under a live solver");
+		Check(world.EmitFlexFluid(cVector3f(0, 4, 0), 0, 1) && !world.EmitFlexFluid(0, 0, 1),
+			"Reduced solver did not enforce the exact budget");
+		Step(world, 2, 1001);
+		world.ClearFlexParticles();
+
+		settings.mlMaxParticles = 27000;
+		Check(world.SetFlexSettings(settings), "Could not increase capacity");
+		Check(world.EmitFlexFluid(cVector3f(0, 3, 0), 0, 30) && !world.EmitFlexFluid(0, 0, 1),
+			"Larger solver did not enforce the exact budget");
+		Step(world, 2, 27000);
+		world.ClearFlexParticles();
+		Check(world.SetFlexSettings(defaults), "Could not restore world defaults");
+	}
+
 	void CheckRigids(cPhysicsWorldNewton& world)
 	{
-		auto solver = iFlexWorld::Create();
+		auto solver = iFlexWorld::Create(world.GetFlexSettings().mlMaxParticles);
 		Check(solver != nullptr, "No GPU solver");
 		const float s = iPhysicsWorld::FlexSpacing;
 		std::vector<cVector3f> samples;
@@ -194,6 +222,30 @@ namespace
 		CheckContact("Removed rigid", solver->GetParticles()[0].y, 1);
 		solver->ClearFluid();
 		const int lower = solver->AddRigid(samples, a, 12, 1);
+		const auto defaults = world.GetFlexSettings();
+		Check(defaults.mfStaticFriction == 0.4f && defaults.mfDynamicFriction == 0.4f,
+			"Unexpected default FleX friction");
+		// Repeat the same slide on the cached floor with the solver already running.
+		auto slide = [&]()
+		{
+			Check(solver->ResetRigid(lower, cMath::MatrixTranslate(cVector3f(-2, 1, 0))), "Could not reset slide");
+			step(15);
+			Check(solver->GetRigidMotion(lower, motion), "Missing sliding rigid");
+			const float start = motion.mtxTransform.GetTranslation().x;
+			Check(solver->SetRigidVelocity(lower, cVector3f(1.5f, 0, 0), 0), "Could not start slide");
+			step(60);
+			Check(solver->GetRigidMotion(lower, motion), "Lost sliding rigid");
+			return motion.mtxTransform.GetTranslation().x - start;
+		};
+		const float normal = slide();
+		auto settings = defaults;
+		settings.mfDynamicFriction = 0;
+		Check(world.SetFlexSettings(settings), "Could not set zero dynamic friction");
+		const float frictionless = slide();
+		Check(world.SetFlexSettings(defaults), "Could not restore friction");
+		std::printf("Slide in one second: default %.3f m, zero dynamic friction %.3f m\n", normal, frictionless);
+		Check(normal > 0 && normal < 0.75f && frictionless > 1.4f, "FleX dynamic friction did not control sliding");
+
 		const int upper = solver->AddRigid(samples, b, 12, 1);
 		Check(lower && upper && !solver->ResetRigid(first, b), "Unexpected handle reuse");
 		Check(!solver->ResetRigid(lower, cMath::MatrixScale(2)), "Invalid saved pose accepted");
@@ -238,6 +290,7 @@ namespace
 		Check(!world.EmitFlexFluid(0, cVector3f(std::numeric_limits<float>::quiet_NaN()), 1),
 			"Accepted nonfinite velocity");
 		iPhysicsBody* floor = CreateFloor(world);
+		CheckCapacity(world);
 		CheckRigids(world);
 		iPhysicsBody* box = world.CreateBody("Lift", world.CreateBoxShape(cVector3f(1, 0.5f, 1), nullptr));
 		box->SetPosition(cVector3f(0, 2, 0));

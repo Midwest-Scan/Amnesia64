@@ -47,6 +47,8 @@ namespace hpl {
 	class cFlexBindings
 	{
 	public:
+		explicit cFlexBindings(int maxParticles) : cache(maxParticles) {}
+
 		struct cInstance
 		{
 			int handle;
@@ -212,13 +214,24 @@ namespace hpl {
 		}
 	}
 
+	bool iPhysicsWorld::SetFlexSettings(const cFlexSettings& settings)
+	{
+		if(settings.mlMaxParticles < 1 || settings.mlMaxParticles > cFlexSettings::ParticleLimit ||
+			!std::isfinite(settings.mfStaticFriction) || settings.mfStaticFriction < 0 ||
+			!std::isfinite(settings.mfDynamicFriction) || settings.mfDynamicFriction < 0) return false;
+		if((mpFlex || mpFlexBindings) && settings.mlMaxParticles != mFlexSettings.mlMaxParticles)
+			return false;
+		mFlexSettings = settings;
+		return true;
+	}
+
 	bool iPhysicsWorld::EmitFlexFluid(const cVector3f& avCenter, const cVector3f& avVelocity, int alSide)
 	{
-		if(alSide <= 0 || alSide > iFlexWorld::MaxParticles ||
-			1LL * alSide * alSide * alSide > iFlexWorld::MaxParticles) return false;
+		// Test the cube without overflowing even for a very large side.
+		if(alSide <= 0 || alSide > mFlexSettings.mlMaxParticles / alSide / alSide) return false;
 		for(int i = 0; i < 3; ++i)
 			if(!std::isfinite(avCenter.v[i]) || !std::isfinite(avVelocity.v[i])) return false;
-		if(!mpFlex) mpFlex = iFlexWorld::Create();
+		if(!mpFlex) mpFlex = iFlexWorld::Create(mFlexSettings.mlMaxParticles);
 		return mpFlex && mpFlex->Emit(avCenter, avVelocity, alSide);
 	}
 
@@ -236,10 +249,10 @@ namespace hpl {
 			error = "missing scene";
 			return nullptr;
 		}
-		if(!mpFlexBindings) mpFlexBindings = std::make_unique<cFlexBindings>();
+		if(!mpFlexBindings) mpFlexBindings = std::make_unique<cFlexBindings>(mFlexSettings.mlMaxParticles);
 		const auto* samples = mpFlexBindings->cache.Get(mesh, scale, expansion, error);
 		if(!samples) return nullptr;
-		if(!mpFlex) mpFlex = iFlexWorld::Create();
+		if(!mpFlex) mpFlex = iFlexWorld::Create(mFlexSettings.mlMaxParticles);
 		if(!mpFlex)
 		{
 			error = "FleX solver unavailable";

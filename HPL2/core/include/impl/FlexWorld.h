@@ -16,8 +16,7 @@ namespace hpl {
 	class iFlexWorld
 	{
 	public:
-		static constexpr int MaxParticles = 16000;
-		static std::unique_ptr<iFlexWorld> Create();
+		static std::unique_ptr<iFlexWorld> Create(int alMaxParticles);
 		virtual ~iFlexWorld() = default;
 		virtual bool Emit(const cVector3f& avCenter, const cVector3f& avVelocity, int alSide) = 0;
 		virtual void ClearFluid() = 0;
