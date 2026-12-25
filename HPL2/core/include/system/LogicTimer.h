@@ -28,27 +28,21 @@ namespace hpl {
 	class cLogicTimer
 	{
 	public:
-		/**
-		 *
-		 * \param alUpdatesPerSec Number of updates per second.
-		 * \param *apLowLevelSystem 
-		 * \return 
-		 */
-		cLogicTimer(int alUpdatesPerSec,iLowLevelSystem *apLowLevelSystem);
+		// Tests can substitute a monotonic millisecond clock.
+		cLogicTimer(int alUpdatesPerSec,iLowLevelSystem *apLowLevelSystem, double (*apClock)() = 0);
 		~cLogicTimer();
 
 		/**
-		 * Reset the time. Do this when the logical update of the game has been ide, ie while loading.
+		 * Discard elapsed time after a pause or load.
 		 */
 		void Reset();
 		/**
-		 * Check with the time if it is time for another logical update
-		 * \return true if logic should be updated, else false.
+		 * Sample elapsed time on the first call and consume one fixed step if due.
 		 */
 		bool WantUpdate();
 
 		/**
-		 * Resets various variables that makes the graphics is never frozen.
+		 * Finish the batch and discard excess whole steps if the limit was reached.
 		 */
 		void EndUpdateLoop();
 
@@ -76,15 +70,20 @@ namespace hpl {
 		double GetLocalTime(){ return mlLocalTime;}
 		double GetLocalTimeAdd(){ return mlLocalTimeAdd;}
 
-		void SetSpeedMul(float afX){ mfSpeedMul = afX;}
+		void SetSpeedMul(float afX);
 		
 	private:
-		void Update();
+		void AccumulateTime();
+		static double GetMonotonicTime();
 
 		double mlLocalTime;
 		double mlLocalTimeAdd;
 
 		double mfSpeedMul;
+		double mfAccumulator;
+		double mfLastTime;
+		bool mbInUpdateLoop;
+		double (*mpClock)();
 
 		int mlMaxUpdates;
 		int mlUpdateCount;

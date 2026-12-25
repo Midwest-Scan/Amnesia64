@@ -25,6 +25,22 @@ and `Debug` or `Release` for x86.
 
 See [OpenAL Soft build and update details](HPL2/dependencies/sources/OPENAL_SOFT.md).
 
+## Frame timing
+
+The game runs at 60 fixed updates per second. With `LimitFPS` enabled, the
+engine renders once per batch of updates and swaps buffers immediately after
+the final render flush. It samples elapsed time at the start of each batch,
+so a slow update cannot add more work to that batch. After six updates,
+the timer drops any remaining whole steps and keeps the fractional step.
+
+To test the timer with a simulated clock, run these commands from the
+repository root in a Visual Studio Developer PowerShell after an x64 build.
+
+```powershell
+cl.exe /nologo /EHsc /IHPL2\core\include /Fox64\ /Fe:x64\LogicTimerTest.exe HPL2\tests\LogicTimerTest.cpp HPL2\core\sources\system\LogicTimer.cpp
+.\x64\LogicTimerTest.exe
+```
+
 ## Optional NVIDIA FleX simulation (Windows x64)
 
 For a fresh checkout, run the following once from the repository root in PowerShell.

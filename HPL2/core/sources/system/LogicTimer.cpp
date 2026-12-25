@@ -19,10 +19,12 @@
 
 #include "system/LogicTimer.h"
 
-#include "system/LowLevelSystem.h"
-#include "system/Platform.h"
+#include <chrono>
+#include <cmath>
 
 namespace hpl {
+
+	static const double kStepEpsilonMS = 1e-9;
 
 	//////////////////////////////////////////////////////////////////////////
 	// CONSTRUCTORS
@@ -30,14 +32,15 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	cLogicTimer::cLogicTimer(int alUpdatesPerSec, iLowLevelSystem *apLowLevelSystem)
+	cLogicTimer::cLogicTimer(int alUpdatesPerSec, iLowLevelSystem *apLowLevelSystem, double (*apClock)())
 	{
-		mlMaxUpdates = alUpdatesPerSec/10;
+		mlMaxUpdates = alUpdatesPerSec/10 > 0 ? alUpdatesPerSec/10 : 1;
 		mlUpdateCount =0;
 		
 		mpLowLevelSystem = apLowLevelSystem;
 
 		mfSpeedMul = 1.0f;
+		mpClock = apClock ? apClock : &cLogicTimer::GetMonotonicTime;
 
 		SetUpdatesPerSec(alUpdatesPerSec);
 	}
@@ -57,39 +60,54 @@ namespace hpl {
 	//-----------------------------------------------------------------------
 	void cLogicTimer::Reset()
 	{
-		mlLocalTime = (double)cPlatform::GetApplicationTime();
+		mfLastTime = mpClock();
+		mlLocalTime = mfLastTime;
+		mfAccumulator = 0.0;
+		mlUpdateCount = 0;
+		mbInUpdateLoop = false;
 	}
 
 	//-----------------------------------------------------------------------
 
 	bool cLogicTimer::WantUpdate()
 	{
-		++mlUpdateCount;
-		if(mlUpdateCount > mlMaxUpdates) return false;
-
-		if(mlLocalTime< (double)cPlatform::GetApplicationTime())
+		// Time spent simulating this batch counts toward the next one.
+		if(!mbInUpdateLoop)
 		{
-			Update();
-			return true;
+			AccumulateTime();
+			mbInUpdateLoop = true;
 		}
-		return false;
+		if(mlUpdateCount >= mlMaxUpdates || mfSpeedMul == 0.0 ||
+			mfAccumulator + kStepEpsilonMS < mlLocalTimeAdd) return false;
+
+		mfAccumulator -= mlLocalTimeAdd;
+		if(mfAccumulator < 0.0) mfAccumulator = 0.0;
+		mlLocalTime += mlLocalTimeAdd / mfSpeedMul;
+		++mlUpdateCount;
+		return true;
 	}
 	
 	//-----------------------------------------------------------------------
 
 	void cLogicTimer::EndUpdateLoop()
 	{
-		if(mlUpdateCount > mlMaxUpdates){
-			Reset();
+		// Keep the fractional step. A whole step can round just below the
+		// boundary after subtraction, so use the same tolerance as WantUpdate.
+		if(mlUpdateCount >= mlMaxUpdates)
+		{
+			mfAccumulator = std::fmod(mfAccumulator, mlLocalTimeAdd);
+			if(mfAccumulator + kStepEpsilonMS >= mlLocalTimeAdd) mfAccumulator = 0.0;
 		}
 
 		mlUpdateCount=0;
+		mbInUpdateLoop = false;
 	}
 
 	//-----------------------------------------------------------------------
 
 	void cLogicTimer::SetUpdatesPerSec(int alUpdatesPerSec)
 	{
+		if(alUpdatesPerSec < 1) alUpdatesPerSec = 1;
 		mlLocalTimeAdd = 1000.0/((double)alUpdatesPerSec);
 		Reset();
 	}
@@ -98,14 +116,14 @@ namespace hpl {
 
 	void cLogicTimer::SetMaxUpdates(int alMax)
 	{
-		mlMaxUpdates = alMax;
+		mlMaxUpdates = alMax > 0 ? alMax : 1;
 	}
 
 	//-----------------------------------------------------------------------
 
 	int cLogicTimer::GetUpdatesPerSec()
 	{
-		return (int)(1000.0 / ((double)mlLocalTimeAdd));
+		return (int)(1000.0 / mlLocalTimeAdd + 0.5);
 	}
 	
 	//-----------------------------------------------------------------------
@@ -117,15 +135,29 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 	
+	void cLogicTimer::SetSpeedMul(float afX)
+	{
+		// A speed change during an update takes effect at the batch's clock sample.
+		if(!mbInUpdateLoop) AccumulateTime();
+		mfSpeedMul = std::isfinite(afX) && afX > 0.0f ? afX : 0.0;
+	}
+
 	//////////////////////////////////////////////////////////////////////////
 	// PRIVATE METHODS
 	//////////////////////////////////////////////////////////////////////////
 
-	//-----------------------------------------------------------------------
-
-	void cLogicTimer::Update()
+	void cLogicTimer::AccumulateTime()
 	{
-		mlLocalTime += mlLocalTimeAdd/mfSpeedMul;
+		double fNow = mpClock();
+		double fElapsed = fNow - mfLastTime;
+		if(fElapsed > 0.0) mfAccumulator += fElapsed * mfSpeedMul;
+		mfLastTime = fNow;
+	}
+
+	double cLogicTimer::GetMonotonicTime()
+	{
+		return std::chrono::duration<double, std::milli>(
+			std::chrono::steady_clock::now().time_since_epoch()).count();
 	}
 
 	//-----------------------------------------------------------------------

@@ -411,7 +411,7 @@ namespace hpl {
 
 		mpUpdater->BroadcastMessageToAll(eUpdateableMessage_OnStart);
 		
-		mpLogicTimer->Reset();
+		ResetLogicTimer();
 
 		//Loop the game... fix the var...
 		unsigned long lTempTime = cPlatform::GetApplicationTime();
@@ -423,7 +423,6 @@ namespace hpl {
 		mpFrameTimer->Start();
 		
 		bool bIsUpdated = true;
-		bool bBufferSwap = false;
 		bool bSwappedOnce = false;
 		
 		//cMemoryManager::SetLogCreation(true);
@@ -448,7 +447,7 @@ namespace hpl {
 			{
 				//////////////////////////
 				//Update logic.
-				while(mpLogicTimer->WantUpdate() && !GetGameIsDone())
+				while(!GetGameIsDone() && !GetPaused() && mpLogicTimer->WantUpdate())
 				{
 					/////////////////////////////////////////////
 					// Run Update callback in updater
@@ -488,8 +487,7 @@ namespace hpl {
 				}
 				mpLogicTimer->EndUpdateLoop();
 			}
-
-			//if(GetGameIsDone()) Log("1\n");
+			if(GetGameIsDone()) break;
 
             ////////////////////////////////////
 			// If rendering once, make a check and if already drawn screen, just continue
@@ -497,29 +495,6 @@ namespace hpl {
 			{
 				continue;
 			}
-
-			//if(GetGameIsDone()) Log("2\n");
-
-			////////////////////////////////////////////////
-			//Swap buffers and call callback, do this after update, so hardware can work during update
-			if(bBufferSwap)
-			{
-				bBufferSwap = false;
-				START_TIMING(WaitAndFinishRendering)
-				//mpGraphics->GetLowLevel()->WaitAndFinishRendering();
-				STOP_TIMING(WaitAndFinishRendering)
-
-				START_TIMING(SwapBuffers)
-				mpGraphics->GetLowLevel()->SwapBuffers();
-				STOP_TIMING(SwapBuffers)
-				
-				//Log("Swap done: %d\n", cPlatform::GetApplicationTime());
-				mpUpdater->RunMessage(eUpdateableMessage_OnPostBufferSwap);
-				bSwappedOnce =true;
-				if(mbRenderOnce) continue;
-			}
-
-			//if(GetGameIsDone()) Log("3\n");
 
 			////////////////////////////////////
 			// Render frame
@@ -546,16 +521,22 @@ namespace hpl {
 				START_TIMING(FlushRender)
 				mpGraphics->GetLowLevel()->FlushRendering();
 				STOP_TIMING(FlushRender)
+
+				// Present before the next batch of updates so catch-up work cannot
+				// delay a finished frame.
+				START_TIMING(SwapBuffers)
+				mpGraphics->GetLowLevel()->SwapBuffers();
+				STOP_TIMING(SwapBuffers)
+				mpUpdater->RunMessage(eUpdateableMessage_OnPostBufferSwap);
+				bSwappedOnce = true;
 				
 				//Update fps counter.
 				mpFPSCounter->AddFrame();
 	           	
 				fNumOfTimes++;
 				bIsUpdated = false;
-				bBufferSwap = true;
 			}
 
-			//if(GetGameIsDone()) Log("4\n");
 		}
 		Log("--------------------------------------------------------\n\n");
 	
@@ -752,7 +733,7 @@ namespace hpl {
 		if(mbPaused != abPaused)
 		{
 			mbPaused = abPaused;
-			if(mbPaused==false) mpLogicTimer->Reset();
+			ResetLogicTimer();
 		}
 
 		mpMutex->Unlock();
@@ -827,11 +808,14 @@ namespace hpl {
 	void cEngine::CheckIfAppInFocusElseWait()
 	{
 		iLowLevelGraphics *pllGfx = mpGraphics->GetLowLevel();
-		while(	pllGfx->GetWindowInputFocus()==false)
+		bool bWaited = false;
+		while(pllGfx->GetWindowInputFocus()==false && !GetGameIsDone())
 		{
+			bWaited = true;
 			cPlatform::Sleep(100);
 			mpInput->Update(1.0f/10.0f);
 		}
+		if(bWaited) ResetLogicTimer();
 	}
 
 	//-----------------------------------------------------------------------
