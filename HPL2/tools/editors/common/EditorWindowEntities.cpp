@@ -36,6 +36,16 @@ cEditorObjectIndexEntryEntity::cEditorObjectIndexEntryEntity(cEditorObjectIndexD
 
 //-------------------------------------------------------------------
 
+void cEditorObjectIndexEntryEntity::BuildEntryName(tString& asEntryName)
+{
+	iEditorObjectIndexEntry::BuildEntryName(asEntryName);
+	// The browser indexes by display name. Keep box.ent and box.flex distinct.
+	if(cString::ToLowerCase(cString::GetFileExt(msFileName))=="flex")
+		asEntryName += ".flex";
+}
+
+//-------------------------------------------------------------------
+
 cMeshEntity* cEditorObjectIndexEntryEntity::CreateTempEntity(cWorld* apWorld)
 {
 	iEditorObjectIndex* pIndex = mpParentDir->GetIndex();
@@ -44,6 +54,7 @@ cMeshEntity* cEditorObjectIndexEntryEntity::CreateTempEntity(cWorld* apWorld)
 	tString sSourceFile = cString::To8Char(GetFileNameFullPath());
 
 	cMeshEntity* pEnt = pEditor->GetEngineEntityLoader()->LoadEntFile(-1, "TempObject_"+sSourceFile, sSourceFile, apWorld, false, false, false, false, false);
+	if(!pEnt) return NULL;
 	
 	pEnt->SetSourceFile(sSourceFile);
 	pEnt->SetActive(false);
@@ -74,6 +85,7 @@ cEditorObjectIndexEntities::cEditorObjectIndexEntities(iEditorBase* apEditor,
 																													true)
 {
 	AddFileFilter(_W("*.ent"));
+	AddFileFilter(_W("*.flex"));
 }
 
 //-------------------------------------------------------------------

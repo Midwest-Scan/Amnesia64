@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "resources/EntityLoader_Flex.h"
+
+#include "graphics/Mesh.h"
+#include "physics/PhysicsWorld.h"
+#include "resources/MeshManager.h"
+#include "resources/XmlDocument.h"
+#include "scene/MeshEntity.h"
+#include "scene/World.h"
+#include "system/LowLevelSystem.h"
+#include "system/String.h"
+#include <cmath>
+#include <cstdlib>
+
+namespace hpl {
+
+	static bool ReadFlexNumber(cXmlElement* elem, const char* key, float& result)
+	{
+		const char* value = elem->GetAttribute(key);
+		if(!value) return true; // Use the declared default for optional attributes.
+		char* end;
+		result = std::strtof(value, &end);
+		return end != value && *end == 0 && std::isfinite(result);
+	}
+
+	bool cFlexAsset::Parse(cXmlElement* root, tString& error)
+	{
+		*this = cFlexAsset();
+		error.clear();
+		cXmlElement* vars = root ? root->GetFirstElement("UserDefinedVariables") : nullptr;
+		cXmlElement* model = root ? root->GetFirstElement("ModelData") : nullptr;
+		cXmlElement* mesh = model ? model->GetFirstElement("Mesh") : nullptr;
+		cXmlElement* rigid = root ? root->GetFirstElement("FlexRigidBody") : nullptr;
+		if(mesh) msMesh = mesh->GetAttributeString("Filename");
+		if(!vars || vars->GetAttributeString("EntityType") != "FlexRigid")
+			error = "Expected UserDefinedVariables with EntityType=\"FlexRigid\"";
+		else if(msMesh.empty() || cString::ToLowerCase(cString::GetFileExt(msMesh)) != "dae")
+			error = "Expected ModelData/Mesh with a Collada .dae Filename";
+		else if(!rigid)
+			error = "Missing FlexRigidBody";
+		else if(!ReadFlexNumber(rigid, "Mass", mfMass) || mfMass <= 0)
+			error = "Mass must be a positive number in kilograms";
+		else if(!ReadFlexNumber(rigid, "Stiffness", mfStiffness) || mfStiffness <= 0 || mfStiffness > 1)
+			error = "Stiffness must be greater than zero and at most one";
+		else if(!ReadFlexNumber(rigid, "ParticleExpansion", mfExpansion)
+			|| std::abs(mfExpansion) >= iPhysicsWorld::FlexSpacing * 0.5f)
+			error = "ParticleExpansion magnitude must be less than half the particle spacing in metres";
+		return error.empty();
+	}
+
+	cEntityLoader_Flex::cEntityLoader_Flex() : iEntityLoader("FlexRigid")
+	{
+		// These are map-owned, so load them even when Lux recreates its gameplay
+		// entities from a save. The actual render mesh is always dynamic.
+		mbCreatesStaticEntity = true;
+	}
+
+	iEntity3D* cEntityLoader_Flex::Load(const tString& name, int id, bool active, cXmlElement* root,
+		const cMatrixf& transform, const cVector3f& scale, cWorld* world,
+		const tString& filename, const tWString& fullPath, cResourceVarsObject*)
+	{
+		if(!active) return nullptr;
+		cFlexAsset asset;
+		tString error;
+		auto reject = [&](const tString& reason) -> iEntity3D*
+		{
+			Error("FleX rigid '%s' rejected (asset '%s', mesh '%s'): %s.\n",
+				name.c_str(), filename.c_str(), asset.msMesh.c_str(), reason.c_str());
+			return nullptr;
+		};
+		if(!asset.Parse(root, error)) return reject(error);
+		if(!world->GetPhysicsWorld()) return reject("Missing physics world");
+
+		if(cString::GetFilePath(asset.msMesh).empty())
+			asset.msMesh = cString::SetFilePath(asset.msMesh, cString::To8Char(cString::GetFilePathW(fullPath)));
+		cMeshManager* manager = world->GetResources()->GetMeshManager();
+		cMesh* mesh = manager->CreateMesh(asset.msMesh);
+		if(!mesh) return reject("Cannot load mesh");
+
+		cMeshEntity* entity = world->GetPhysicsWorld()->CreateFlexRigid(name, mesh,
+			transform, scale, asset.mfMass, asset.mfStiffness, asset.mfExpansion, error);
+		if(!entity)
+		{
+			manager->Destroy(mesh);
+			return reject(error);
+		}
+		entity->SetUniqueID(id);
+		entity->SetRenderFlagBit(eRenderableFlag_ShadowCaster, true);
+		return entity;
+	}
+}

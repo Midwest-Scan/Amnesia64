@@ -185,6 +185,9 @@ namespace hpl {
 
 	void cWorld::DestroyAllEntities(tWorldDestroyAllFlag aFlags)
 	{
+		// A borrowed physics world can outlive its visual entities.
+		if(mpPhysicsWorld && (!mbAutoDeletePhysicsWorld || (aFlags & eWorldDestroyAllFlag_SkipPhysics)))
+			for(auto* mesh : mlstDynamicMeshEntities) mpPhysicsWorld->DetachFlexRigid(mesh);
 		if( (aFlags & eWorldDestroyAllFlag_SkipStaticEntities)==0)
 			STLDeleteAll(mlstStaticMeshEntities);
 		
@@ -404,6 +407,12 @@ namespace hpl {
 		
 		//////////////////////////////////
 		// Get Loader and load data
+		// Never fall back to a game-specific Newton loader for malformed FleX files.
+		if((cString::GetFileExt(pEntFile->GetName()) == "flex") != (sEntityType == "FlexRigid"))
+		{
+			Error("Entity '%s' requires matching .flex extension and FlexRigid type.\n", asFile.c_str());
+			return NULL;
+		}
 		iEntityLoader *pLoader = mpResources->GetEntityLoader(sEntityType);
 		if(pLoader)
 		{
@@ -458,6 +467,7 @@ namespace hpl {
 	void cWorld::DestroyMeshEntity(cMeshEntity* apMesh)
 	{
 		if(apMesh==NULL) return;
+		if(mpPhysicsWorld) mpPhysicsWorld->DetachFlexRigid(apMesh);
 
 		for(int i=0; i<apMesh->GetSubMeshEntityNum(); ++i) 
 		{

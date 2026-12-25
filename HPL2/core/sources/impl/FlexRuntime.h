@@ -36,6 +36,7 @@ namespace flex {
 		X(Init) X(Shutdown) X(GetDeviceName) X(SetSolverDescDefaults) X(CreateSolver) X(DestroySolver) \
 		X(AllocBuffer) X(FreeBuffer) X(Map) X(Unmap) X(SetParams) X(SetActive) X(SetActiveCount) \
 		X(SetParticles) X(SetVelocities) X(SetPhases) X(GetParticles) X(UpdateSolver) X(Flush) \
+		X(GetVelocities) X(SetRigids) X(GetRigids) \
 		X(CreateTriangleMesh) X(UpdateTriangleMesh) X(DestroyTriangleMesh) X(SetShapes)
 
 #define HPL_FLEX_DECLARE(name) decltype(&NvFlex##name) name = nullptr;
@@ -97,7 +98,7 @@ namespace flex {
 
 	// Each buffer has one element type throughout its lifetime. Host buffers
 	// must be unmapped for SDK copies, including asynchronous readback.
-	template<class T> class cBuffer
+	template<class T, NvFlexBufferType Type = eNvFlexBufferHost> class cBuffer
 	{
 	public:
 		cBuffer() = default;
@@ -110,7 +111,7 @@ namespace flex {
 			if(count <= mlCapacity) return true;
 			if(mpBuffer) api.FreeBuffer(mpBuffer);
 			mpApi = &api;
-			mpBuffer = api.AllocBuffer(api.mpLibrary, count, sizeof(T), eNvFlexBufferHost);
+			mpBuffer = api.AllocBuffer(api.mpLibrary, count, sizeof(T), Type);
 			mlCapacity = mpBuffer ? count : 0;
 			return mpBuffer != nullptr;
 		}

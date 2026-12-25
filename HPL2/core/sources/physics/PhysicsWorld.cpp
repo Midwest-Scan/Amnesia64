@@ -19,6 +19,7 @@
 
 #include "physics/PhysicsWorld.h"
 #include "impl/FlexWorld.h"
+#include "impl/FlexMesh.h"
 
 #include "physics/CollideShape.h"
 #include "physics/PhysicsBody.h"
@@ -33,10 +34,25 @@
 #include "math/Math.h"
 #include "graphics/LowLevelGraphics.h"
 #include "scene/World.h"
+#include "scene/MeshEntity.h"
 #include "system/Platform.h"
 #include "scene/SoundEntity.h"
 
 namespace hpl {
+
+	// Samples stay in the per-world cache. Each placement owns only a solver
+	// handle and the transform needed to render the original, scaled mesh.
+	class cFlexBindings
+	{
+	public:
+		struct cInstance
+		{
+			int handle;
+			cMatrixf initial, pose, scale;
+		};
+		cFlexMeshCache cache;
+		std::map<cMeshEntity*, cInstance> instances;
+	};
 
 	//////////////////////////////////////////////////////////////////////////
 	// CONSTRUCTORS
@@ -176,10 +192,20 @@ namespace hpl {
 		}
 
 		// Use the final Newton poses, once per world tick (never per viewport).
-		if(mpFlex && afTimeStep > 0 && !mpFlex->Update(*this, afTimeStep))
+		if(!mpFlex || afTimeStep <= 0) return;
+		if(!mpFlex->Update(*this, afTimeStep))
 		{
-			Warning("FleX update failed, releasing the fluid solver.\n");
-			ClearFlexParticles();
+			Warning("FleX update failed, releasing the solver.\n");
+			mpFlex.reset();
+			mpFlexBindings.reset();
+			return;
+		}
+		if(!mpFlexBindings) return;
+		for(auto& item : mpFlexBindings->instances)
+		{
+			auto& body = item.second;
+			if(mpFlex->GetRigidTransform(body.handle, body.pose))
+				item.first->SetMatrix(cMath::MatrixMul(body.pose, body.scale));
 		}
 	}
 
@@ -195,7 +221,78 @@ namespace hpl {
 
 	void iPhysicsWorld::ClearFlexParticles()
 	{
-		mpFlex.reset();
+		if(mpFlex && mpFlex->HasRigids()) mpFlex->ClearFluid();
+		else mpFlex.reset();
+	}
+
+	cMeshEntity* iPhysicsWorld::CreateFlexRigid(const tString& name, cMesh* mesh, const cMatrixf& transform,
+		const cVector3f& scale, float mass, float stiffness, float expansion, tString& error)
+	{
+		if(!mpWorld)
+		{
+			error = "missing scene";
+			return nullptr;
+		}
+		if(!mpFlexBindings) mpFlexBindings = std::make_unique<cFlexBindings>();
+		const auto* samples = mpFlexBindings->cache.Get(mesh, scale, expansion, error);
+		if(!samples) return nullptr;
+		if(!mpFlex) mpFlex = iFlexWorld::Create();
+		if(!mpFlex)
+		{
+			error = "FleX solver unavailable";
+			return nullptr;
+		}
+		int handle = mpFlex->AddRigid(*samples, transform, mass, stiffness);
+		if(!handle)
+		{
+			error = "cannot add rigid body (check particle capacity and transform)";
+			return nullptr;
+		}
+		cMeshEntity* entity = mpWorld->CreateMeshEntity(name, mesh, false);
+		const cMatrixf scaling = cMath::MatrixScale(scale);
+		entity->SetMatrix(cMath::MatrixMul(transform, scaling));
+		mpFlexBindings->instances.emplace(entity, cFlexBindings::cInstance{
+			handle, transform, transform, scaling});
+		Log("FleX: created rigid '%s' (%zu particles, mesh cache size %zu).\n",
+			name.c_str(), samples->size(), mpFlexBindings->cache.Size());
+		return entity;
+	}
+
+	void iPhysicsWorld::DetachFlexRigid(cMeshEntity* entity)
+	{
+		if(!mpFlexBindings) return;
+		auto& bodies = mpFlexBindings->instances;
+		auto it = bodies.find(entity);
+		if(it == bodies.end()) return;
+		if(mpFlex) mpFlex->RemoveRigid(it->second.handle);
+		bodies.erase(it);
+	}
+
+	std::map<int, cMatrixf> iPhysicsWorld::GetFlexRigidTransforms() const
+	{
+		std::map<int, cMatrixf> poses;
+		if(mpFlexBindings)
+			for(const auto& item : mpFlexBindings->instances)
+				poses.emplace(item.first->GetUniqueID(), item.second.pose);
+		return poses;
+	}
+
+	void iPhysicsWorld::RestoreFlexRigidTransforms(const std::map<int, cMatrixf>& poses)
+	{
+		if(!mpFlexBindings || !mpFlex) return;
+		for(auto& item : mpFlexBindings->instances)
+		{
+			auto& body = item.second;
+			auto saved = poses.find(item.first->GetUniqueID());
+			const cMatrixf& pose = saved == poses.end() ? body.initial : saved->second;
+			if(!mpFlex->ResetRigid(body.handle, pose))
+			{
+				Warning("FleX: could not restore '%s'.\n", item.first->GetName().c_str());
+				continue;
+			}
+			body.pose = pose;
+			item.first->SetMatrix(cMath::MatrixMul(body.pose, body.scale));
+		}
 	}
 
 	const std::vector<cVector3f>& iPhysicsWorld::GetFlexParticles() const
@@ -377,7 +474,8 @@ namespace hpl {
 	
 	void iPhysicsWorld::DestroyAll()
 	{
-		ClearFlexParticles();
+		mpFlexBindings.reset();
+		mpFlex.reset();
 		STLDeleteAll(mlstCharBodies);
 		
 		//Bodies

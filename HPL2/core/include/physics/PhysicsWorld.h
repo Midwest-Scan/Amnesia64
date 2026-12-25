@@ -35,6 +35,9 @@ namespace hpl {
 
 	class iCollideShape;
 	class iFlexWorld;
+	class cFlexBindings;
+	class cMesh;
+	class cMeshEntity;
 	class iVertexBuffer;
 	class iPhysicsBody;
 	class iLowLevelGraphics;
@@ -100,11 +103,17 @@ namespace hpl {
 		void Update(float afTimeStep);
 		virtual void Simulate(float afTimeStep)=0;
 
-		// Optional world-space fluid. Newton bodies drive FleX colliders one way.
+		// Newton bodies drive FleX colliders one way. Fluid and FleX rigid
+		// bodies share a solver, but clearing fluid preserves map instances.
 		static constexpr float FlexSpacing = 0.065f;
 		bool EmitFlexFluid(const cVector3f& avCenter, const cVector3f& avVelocity, int alSide);
 		void ClearFlexParticles();
 		const std::vector<cVector3f>& GetFlexParticles() const;
+		cMeshEntity* CreateFlexRigid(const tString& asName, cMesh* apMesh, const cMatrixf& aTransform,
+			const cVector3f& avScale, float afMass, float afStiffness, float afExpansion, tString& asError);
+		void DetachFlexRigid(cMeshEntity* apEntity);
+		std::map<int, cMatrixf> GetFlexRigidTransforms() const;
+		void RestoreFlexRigidTransforms(const std::map<int, cMatrixf>& aTransforms);
 
 		virtual void  SetMaxTimeStep(float afTimeStep)=0;
 		virtual float GetMaxTimeStep()=0;
@@ -280,7 +289,7 @@ namespace hpl {
 		tPhysicsJointList mlstJoints;
 		tPhysicsControllerList mlstControllers;
 		tPhysicsRopeList mlstRopes;
-		cWorld *mpWorld;
+		cWorld *mpWorld = nullptr;
 
 		std::vector<iPhysicsBody*> mvTempBodies;
 
@@ -291,6 +300,7 @@ namespace hpl {
 
 	private:
 		std::unique_ptr<iFlexWorld> mpFlex;
+		std::unique_ptr<cFlexBindings> mpFlexBindings;
 	};
 };
 #endif // HPL_PHYSICS_WORLD_H

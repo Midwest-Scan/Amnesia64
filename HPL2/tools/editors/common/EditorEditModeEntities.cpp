@@ -109,7 +109,7 @@ iEntityWrapperType* cEditorEditModeEntities::GetType()
 	cEditorWindowEntities* pWin = (cEditorWindowEntities*)mpWindow;
 	iEditorObjectIndexEntry* pEntry =  pWin->GetSelectedObject();
 
-	if(pEntry==NULL) return NULL;
+	if(pEntry==NULL || pWin->GetPreviewEntity()==NULL) return NULL;
 
 	tString sFilename = cString::To8Char(pEntry->GetFileNameFullPath());
 
@@ -223,6 +223,14 @@ bool cEditorEditModeEntities::SetUpCreationData(iEntityWrapperData* apData)
 void cEditorEditModeEntities::CreateTypes()
 {
 	cEditorUserClassDefinition* pDef = mpEditor->GetClassDefinitionManager()->GetDefinition(eUserClassDefinition_Entity);
+	// FlexRigid instances use the usual map transforms, with all simulation
+	// settings in the asset. Leave the Model Editor's EntityTypes.cfg alone.
+	if(!pDef->GetType("FlexRigid"))
+	{
+		cXmlElement type("Type", NULL);
+		type.SetAttributeString("Name", "FlexRigid");
+		pDef->AddType(&type);
+	}
 	for(int i=0;i<pDef->GetTypeNum();++i)
 	{
 		cEditorUserClassType* pType = pDef->GetType(i);

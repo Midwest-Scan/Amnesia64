@@ -25,7 +25,7 @@ and `Debug` or `Release` for x86.
 
 See [OpenAL Soft build and update details](HPL2/dependencies/sources/OPENAL_SOFT.md).
 
-## Optional NVIDIA FleX fluid test (Windows x64)
+## Optional NVIDIA FleX simulation (Windows x64)
 
 For a fresh checkout, run the following once from the repository root in PowerShell.
 
@@ -42,19 +42,70 @@ and verifies their SHA-256 hashes. For offline setup, supply
 Open or reload `Amnesia.sln` and build Lux in **Debug x64** or **Release x64**.
 Both configurations stage the release CUDA runtime in `FleX\` beside the
 executable. Keep that folder with the executable if you move it. The game
-still builds without the SDK and starts without the runtime. Emitting fluid
+still builds without the SDK and starts without the runtime. Simulation
 requires a compatible NVIDIA GPU and driver. Check `hpl.log` for diagnostics.
 
+### Placing a FleX rigid body
+
+Copy [wood_box02.flex](HPL2/examples/FleX/wood_box02.flex) into the game's
+`entities/container/wood_box02/` directory alongside the original `.ent`.
+Run the Level Editor built from this solution and open **Entities**. Select
+**wood_box02.flex** in the container folder, place it above the floor,
+and save the map. The entry without the extension is the normal Newton prop.
+Test in Lux by firing fluid at the FleX box with **F6**.
+
+The editor previews the original mesh without a solver. A placement uses
+the existing map entity file index, ID, transform and active flag. No
+Model Editor export or changes to `EntityTypes.cfg` are needed.
+
+```xml
+<Entity>
+    <ModelData>
+        <Mesh Filename="entities/container/wood_box02/wood_box02.dae" />
+    </ModelData>
+    <FlexRigidBody Mass="12" Stiffness="1" ParticleExpansion="0" />
+    <UserDefinedVariables EntityType="FlexRigid" />
+</Entity>
+```
+
+| Attribute | Meaning |
+| --- | --- |
+| `Filename` | Collada mesh in the game's resource paths. A bare filename resolves beside the asset. |
+| `Mass` | Required positive mass in kg, distributed uniformly among the samples. |
+| `Stiffness` | Shape matching strength in (0, 1]. Defaults to 1. |
+| `ParticleExpansion` | Surface particle offset in metres along the sampled outward normal. Defaults to 0. Magnitude must be less than 0.0325 m. |
+
+Use a closed, consistently wound triangle mesh without bones or animations.
+All visible submeshes form one rigid body. Use finite, positive placement
+scales. HPL2 samples the scaled mesh at 0.065 m spacing and reuses the result
+within each physics world for matching mesh paths, scales and expansions.
+Changing placement, mass or stiffness does not resample the mesh. The sample
+box uses 845 particles at unit scale and 125 at half scale.
+
+The sampler limits each axis to 128 cells, each mesh to 100,000 triangles
+and the projected triangle tests to four million. Thin details can disappear
+at this resolution. Invalid geometry, insufficient samples, missing runtime
+or exhausted solver capacity cause the affected placement to be skipped and
+logged. Inactive placements are skipped.
+
+FleX props collide with fluid, other FleX bodies and the existing Newton
+collision geometry. They cannot push Newton bodies, support the player,
+or participate in Lux grabbing, scripted prop interactions or collision
+effects. Saves restore map placements by ID with their position and rotation.
+They restart at rest. Fluid is transient.
+
+### Fluid controls
+
 During gameplay, aim into open space and press **F6** to launch 1,000 particles
-at 3.8 m/s. Each press adds another block, up to 16,000 particles per world.
-**F7** clears the particles and releases the solver. The blue spheres show
-individual particles. Fluid is transient and resets on loading a save.
+at 3.8 m/s. Fluid and rigid bodies share 16,000 particle slots per world.
+**F7** clears fluid and preserves rigid bodies and their motion. Only fluid
+particles appear as blue spheres.
 
 ### Engine integration
 
 - `iPhysicsWorld::EmitFlexFluid(center, velocity, side)` spawns a cubic lattice of
   `side³` particles in world space at 0.065 m spacing. `ClearFlexParticles()`
-  releases the world’s FleX resources.
+  releases the solver if no rigid bodies remain.
 - Each world update advances FleX after Newton, using the world gravity and
   three solver substeps per tick. The first `GetFlexParticles()` after an update
   waits for the position readback. Rendering never advances the simulation.
@@ -71,6 +122,6 @@ PowerShell from the repository root. Use the same configuration as Lux.
 MSBuild.exe HPL2\tests\FlexSmoke.vcxproj /t:Run /p:Configuration=Release /p:Platform=x64
 ```
 
-The test uses a translated cached floor, a moving box and a rotated compound.
-It also checks filtering, destruction, clearing, restarting and capacity without
-requiring game assets or a window.
+The test covers XML validation, mesh sampling, cache reuse, pivot transforms,
+fluid and rigid collisions, removal during motion, clearing, restarting and
+capacity. It requires no game assets or window.

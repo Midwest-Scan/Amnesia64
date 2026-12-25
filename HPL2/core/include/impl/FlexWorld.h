@@ -18,6 +18,14 @@ namespace hpl {
 		static std::unique_ptr<iFlexWorld> Create();
 		virtual ~iFlexWorld() = default;
 		virtual bool Emit(const cVector3f& avCenter, const cVector3f& avVelocity, int alSide) = 0;
+		virtual void ClearFluid() = 0;
+		// Samples include asset scale. Transform is the mesh pivot's world pose.
+		virtual int AddRigid(const std::vector<cVector3f>& avLocalParticles, const cMatrixf& aTransform,
+							 float afMass, float afStiffness) = 0;
+		virtual bool GetRigidTransform(int alHandle, cMatrixf& aTransform) = 0;
+		virtual bool ResetRigid(int alHandle, const cMatrixf& aTransform) = 0;
+		virtual void RemoveRigid(int alHandle) = 0;
+		virtual bool HasRigids() const = 0;
 		virtual bool Update(iPhysicsWorld& aWorld, float afTimeStep) = 0;
 		virtual void ForgetBody(iPhysicsBody* apBody) = 0;
 		virtual const std::vector<cVector3f>& GetParticles() = 0;

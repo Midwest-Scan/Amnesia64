@@ -30,6 +30,15 @@
 class iLuxEntity_SaveData;
 class cLuxMap;
 
+// Map placement IDs remain stable across a reload. FleX handles do not.
+class cLuxFlexRigid_SaveData : public iSerializable
+{
+	kSerializableClassInit(cLuxFlexRigid_SaveData)
+public:
+	int mlID;
+	cMatrixf m_mtxTransform;
+};
+
 //----------------------------------------------
 
 class cLuxSavedMap : public iSerializable
@@ -73,6 +82,7 @@ public:
 	float mfCheckPointMusicVolume;
 	
 	cContainerList<cEngineRope_SaveData> mlstRopes;
+	cContainerList<cLuxFlexRigid_SaveData> mlstFlexRigids;
 	cContainerList<cEngineLight_SaveData> mlstLights;
 	cContainerList<cEngineSound_SaveData> mlstSounds;
 	cContainerList<cEnginePS_SaveData> mlstPS;

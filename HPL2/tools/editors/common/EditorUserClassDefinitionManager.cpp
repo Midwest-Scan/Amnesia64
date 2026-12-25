@@ -547,26 +547,34 @@ bool cEditorUserClassDefinition::Create(const tString& asFilename, int alLoadFla
 	if(pTypes)
 	{
 		cXmlNodeListIterator it = pTypes->GetChildIterator();
-		int i=0;
 		while(it.HasNext())
 		{
-			cXmlElement* pXmlType = it.Next()->ToElement();
-
-			cEditorUserClassType* pType = hplNew(cEditorUserClassType, (this));
-			if(pType->Create(pXmlType)==false)
+			if(!AddType(it.Next()->ToElement()))
 			{
 				bSuccessfullyCreated = false;
-				hplDelete(pType);
 				break;
 			}
-			pType->SetIndex(i++);
-			mvTypes.push_back(pType);
 		}
 	}
 
 	pRes->DestroyXmlDocument(pDoc);
 
 	return bSuccessfullyCreated;
+}
+
+//------------------------------------------------------------------------------
+
+bool cEditorUserClassDefinition::AddType(cXmlElement* apType)
+{
+	cEditorUserClassType* pType = hplNew(cEditorUserClassType, (this));
+	if(!pType->Create(apType))
+	{
+		hplDelete(pType);
+		return false;
+	}
+	pType->SetIndex(GetTypeNum());
+	mvTypes.push_back(pType);
+	return true;
 }
 
 //------------------------------------------------------------------------------

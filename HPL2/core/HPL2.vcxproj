@@ -347,6 +347,7 @@
     <ClInclude Include="include\impl\PhysicsRopeNewton.h" />
     <ClInclude Include="include\impl\PhysicsWorldNewton.h" />
     <ClInclude Include="include\impl\FlexGeometryNewton.h" />
+    <ClInclude Include="include\impl\FlexMesh.h" />
     <ClInclude Include="include\impl\FlexWorld.h" />
     <ClInclude Include="sources\impl\FlexRuntime.h" />
     <ClInclude Include="include\impl\FmodSoundChannel.h" />
@@ -401,6 +402,7 @@
     <ClInclude Include="include\resources\EngineFileLoading.h" />
     <ClInclude Include="include\resources\EntFileManager.h" />
     <ClInclude Include="include\resources\EntityLoader_Object.h" />
+    <ClInclude Include="include\resources\EntityLoader_Flex.h" />
     <ClInclude Include="include\resources\FileSearcher.h" />
     <ClInclude Include="include\resources\FontManager.h" />
     <ClInclude Include="include\resources\GpuShaderManager.h" />
@@ -662,6 +664,7 @@
     <ClCompile Include="sources\impl\PhysicsRopeNewton.cpp" />
     <ClCompile Include="sources\impl\PhysicsWorldNewton.cpp" />
     <ClCompile Include="sources\impl\FlexGeometryNewton.cpp" />
+    <ClCompile Include="sources\impl\FlexMesh.cpp" />
     <ClCompile Include="sources\impl\FlexWorld.cpp">
       <AdditionalIncludeDirectories>$(ProjectDir)..\dependencies\FleX\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions Condition="'$(Platform)'=='x64' and Exists('$(ProjectDir)..\dependencies\FleX\include\NvFlex.h')">HPL_USE_FLEX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
@@ -715,6 +718,7 @@
     <ClCompile Include="sources\resources\EngineFileLoading.cpp" />
     <ClCompile Include="sources\resources\EntFileManager.cpp" />
     <ClCompile Include="sources\resources\EntityLoader_Object.cpp" />
+    <ClCompile Include="sources\resources\EntityLoader_Flex.cpp" />
     <ClCompile Include="sources\resources\FileSearcher.cpp" />
     <ClCompile Include="sources\resources\FontManager.cpp" />
     <ClCompile Include="sources\resources\GpuShaderManager.cpp" />

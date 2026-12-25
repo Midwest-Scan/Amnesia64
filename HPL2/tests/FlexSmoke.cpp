@@ -2,6 +2,10 @@
 // Headless integration test. Requires a real FleX runtime and GPU.
 #include "impl/CollideShapeNewton.h"
 #include "impl/PhysicsWorldNewton.h"
+#include "impl/FlexWorld.h"
+#include "resources/EntityLoader_Flex.h"
+#include "resources/XmlDocument.h"
+#include "FlexMeshTests.h"
 #include "math/Math.h"
 #include "physics/PhysicsBody.h"
 #include "resources/BinaryBuffer.h"
@@ -75,8 +79,105 @@ namespace
 		world.ClearFlexParticles();
 	}
 
+	void CheckAsset()
+	{
+		cXmlElement root("Entity", nullptr);
+		cFlexAsset asset;
+		tString error;
+		Check(!asset.Parse(&root, error), "Missing XML elements accepted");
+		root.CreateChildElement("UserDefinedVariables")->SetAttribute("EntityType", "FlexRigid");
+		auto* mesh = root.CreateChildElement("ModelData")->CreateChildElement("Mesh");
+		mesh->SetAttribute("Filename", "box.dae");
+		auto* body = root.CreateChildElement("FlexRigidBody");
+		for(auto mass : {"", "nan", "-1", "3kg", "0", "inf"})
+		{
+			body->SetAttribute("Mass", mass);
+			Check(!asset.Parse(&root, error), "Bad mass accepted");
+		}
+		body->SetAttribute("Mass", "12");
+		Check(asset.Parse(&root, error) && asset.mfStiffness == 1 && asset.mfExpansion == 0,
+			"Unexpected defaults");
+		body->SetAttribute("Stiffness", "1.1");
+		Check(!asset.Parse(&root, error), "Excess stiffness accepted");
+		body->SetAttribute("Stiffness", "0.9");
+		body->SetAttribute("ParticleExpansion", "-2");
+		Check(!asset.Parse(&root, error), "Excess expansion accepted");
+		body->SetAttribute("ParticleExpansion", "0.012");
+		Check(asset.Parse(&root, error), "Valid asset rejected");
+		mesh->SetAttribute("Filename", "box.ent");
+		Check(!asset.Parse(&root, error), "Invalid mesh type accepted");
+	}
+
+	void CheckRigids(cPhysicsWorldNewton& world)
+	{
+		auto solver = iFlexWorld::Create();
+		Check(solver != nullptr, "No GPU solver");
+		const float s = iPhysicsWorld::FlexSpacing;
+		std::vector<cVector3f> samples;
+		for(int x = 0; x < 6; ++x)
+		for(int y = 0; y < 4; ++y)
+		for(int z = 0; z < 8; ++z)
+			samples.emplace_back((x + 1.5f)*s, (y + 0.5f)*s, (z - 2)*s);
+		cMatrixf a = cMath::MatrixTranslate(cVector3f(-2, 4, -1));
+		cMatrixf b = cMath::MatrixRotateY(0.7f);
+		b.SetTranslation(cVector3f(2, 3, 1));
+		const int first = solver->AddRigid(samples, a, 12, 1);
+		const int second = solver->AddRigid(samples, b, 12, 1);
+		Check(first && second && first != second, "Could not add two rigids");
+		Check(!solver->AddRigid(samples, b, 0, 1), "Zero mass accepted");
+		Check(!solver->AddRigid(samples, cMath::MatrixScale(2), 12, 1), "Scale in pose accepted");
+		// 25^3 fits alone but exceeds capacity with the two 192-particle bodies.
+		Check(!solver->Emit(0, 0, 25), "Ignored rigid particle budget");
+		auto step = [&](int ticks)
+		{
+			while(ticks--) Check(solver->Update(world, 1.0f/60), "Rigid update failed");
+		};
+		cMatrixf pose;
+		step(12);
+		Check(solver->GetParticles().empty(), "Rigid samples escaped into fluid renderer");
+		Check(solver->GetRigidTransform(second, pose), "Missing second rigid");
+		Check(std::abs(pose.m[0][2] - b.m[0][2]) < 0.005f &&
+			std::abs(pose.GetTranslation().x - 2) < 0.005f &&
+			std::abs(pose.GetTranslation().z - 1) < 0.005f, "Wrong rotation or pivot correction");
+		float y = pose.GetTranslation().y;
+		Check(y < 2.9f && y > 2.6f, "Gravity did not affect the rigid");
+		solver->RemoveRigid(first);
+		Check(!solver->GetRigidTransform(first, pose), "Removed handle is still valid");
+		Check(solver->Emit(0, 0, 1), "Could not emit alongside rigids");
+		step(1);
+		solver->ClearFluid();
+		step(1);
+		Check(solver->GetParticles().empty() && solver->GetRigidTransform(second, pose)
+			&& pose.GetTranslation().y < y - 0.04f, "Deletion or clear lost rigid momentum");
+		step(90);
+		Check(solver->GetRigidTransform(second, pose) && std::abs(pose.GetTranslation().y - 1) < 0.05f,
+			"Rigid did not settle on the cached floor");
+		// A single fluid particle should rest on the rigid, then fall when it is removed.
+		const cVector3f probe = cMath::MatrixMul(pose, cVector3f(4*s, 0.7f, 0));
+		Check(solver->Emit(probe, 0, 1), "Cannot emit after clearing");
+		step(60);
+		Check(solver->GetParticles()[0].y > 1.20f, "Fluid failed to collide with rigid");
+		solver->RemoveRigid(second);
+		step(60);
+		Check(!solver->HasRigids(), "Stale rigid after removing the last body");
+		CheckContact("Removed rigid", solver->GetParticles()[0].y, 1);
+		solver->ClearFluid();
+		const int lower = solver->AddRigid(samples, a, 12, 1);
+		const int upper = solver->AddRigid(samples, b, 12, 1);
+		Check(lower && upper && !solver->ResetRigid(first, b), "Unexpected handle reuse");
+		Check(!solver->ResetRigid(lower, cMath::MatrixScale(2)), "Invalid saved pose accepted");
+		Check(solver->ResetRigid(lower, cMath::MatrixTranslate(cVector3f(0, 1, 0))) &&
+			solver->ResetRigid(upper, cMath::MatrixTranslate(cVector3f(0, 1.5f, 0))),
+			"Could not restore two rigid bodies");
+		step(60);
+		Check(solver->GetRigidTransform(upper, pose) && std::abs(pose.GetTranslation().y - (1 + 4*s)) < 0.04f,
+			"Upper rigid did not settle on the lower rigid");
+	}
+
 	void Run()
 	{
+		CheckAsset();
+		RunFlexMeshTests();
 		cPhysicsWorldNewton world;
 		world.SetWorld(nullptr);
 		world.SetSaveContactPoints(false);
@@ -86,6 +187,7 @@ namespace
 		Check(!world.EmitFlexFluid(0, cVector3f(std::numeric_limits<float>::quiet_NaN()), 1),
 			"Accepted nonfinite velocity");
 		iPhysicsBody* floor = CreateFloor(world);
+		CheckRigids(world);
 		iPhysicsBody* box = world.CreateBody("Lift", world.CreateBoxShape(cVector3f(1, 0.5f, 1), nullptr));
 		box->SetPosition(cVector3f(0, 2, 0));
 		box->SetMass(1);

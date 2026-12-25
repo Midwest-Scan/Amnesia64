@@ -97,6 +97,15 @@ void cLuxSavedMap::FromMap(cLuxMap *apMap)
 	mfFogEnd = pWorld->GetFogEnd();
 	mfFogFalloffExp = pWorld->GetFogFalloffExp();
 	mFogColor = pWorld->GetFogColor();
+
+	mlstFlexRigids.Clear();
+	for(const auto& pose : apMap->GetPhysicsWorld()->GetFlexRigidTransforms())
+	{
+		cLuxFlexRigid_SaveData data;
+		data.mlID = pose.first;
+		data.m_mtxTransform = pose.second;
+		mlstFlexRigids.Add(data);
+	}
 	
 	/////////////////////////////////
 	// Lights
@@ -226,6 +235,15 @@ void cLuxSavedMap::ToMap(cLuxMap *apMap)
 	cWorld *pWorld = apMap->GetWorld();
 
 	apMap->SetDisplayNameEntry(msDisplayNameEntry);
+
+	std::map<int, cMatrixf> poses;
+	auto rigidIt = mlstFlexRigids.GetIterator();
+	while(rigidIt.HasNext())
+	{
+		const auto& rigid = rigidIt.Next();
+		poses.emplace(rigid.mlID, rigid.m_mtxTransform);
+	}
+	apMap->GetPhysicsWorld()->RestoreFlexRigidTransforms(poses);
 
 	apMap->msLanternLitCallback = msLanternLitCallback;
 
@@ -447,6 +465,11 @@ void cLuxSavedMap::ToMap(cLuxMap *apMap)
 
 //-----------------------------------------------------------------------
 
+kBeginSerializeBase(cLuxFlexRigid_SaveData)
+kSerializeVar(mlID, eSerializeType_Int32)
+kSerializeVar(m_mtxTransform, eSerializeType_Matrixf)
+kEndSerialize()
+
 kBeginSerializeBase(cLuxSavedMap)
 kSerializeVar(msFileName, eSerializeType_String)
 kSerializeVar(msDisplayNameEntry, eSerializeType_String)
@@ -479,6 +502,7 @@ kSerializeVar(mfCheckPointMusicVolume, eSerializeType_Float32)
 
 kSerializeClassContainer(mlstLights, cEngineLight_SaveData, eSerializeType_Class)
 kSerializeClassContainer(mlstRopes, cEngineRope_SaveData, eSerializeType_Class)
+kSerializeClassContainer(mlstFlexRigids, cLuxFlexRigid_SaveData, eSerializeType_Class)
 kSerializeClassContainer(mlstSounds, cEngineSound_SaveData, eSerializeType_Class)
 kSerializeClassContainer(mlstPS, cEnginePS_SaveData, eSerializeType_Class)
 

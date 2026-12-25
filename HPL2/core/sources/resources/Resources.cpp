@@ -35,6 +35,7 @@
 #include "resources/AnimationManager.h"
 #include "resources/VideoManager.h"
 #include "resources/EntFileManager.h"
+#include "resources/EntityLoader_Flex.h"
 #include "resources/ConfigFile.h"
 #include "resources/LanguageFile.h"
 #include "resources/XmlDocument.h"
@@ -310,6 +311,7 @@ namespace hpl {
 		mlstManagers.push_back(mpEntFileManager);
 
 		Log(" Adding loaders to handlers \n");
+		AddEntityLoader(hplNew(cEntityLoader_Flex, ()));
 
 		//Low level resources will load non-propitary formats.
 		mpLowLevelResources->AddBitmapLoaders(mpBitmapLoaderHandler);

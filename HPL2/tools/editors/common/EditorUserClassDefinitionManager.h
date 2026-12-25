@@ -195,6 +195,7 @@ public:
 
 	cEditorUserClassBase* GetBaseClass(const tString& asName);
 
+	bool AddType(cXmlElement* apType);
 	int GetTypeNum();
 	cEditorUserClassType* GetType(int);
 	cEditorUserClassType* GetType(const tString& asName);

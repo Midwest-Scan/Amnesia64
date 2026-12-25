@@ -12,6 +12,8 @@
 #include "physics/PhysicsBody.h"
 #include "physics/PhysicsWorld.h"
 #include "FlexRuntime.h"
+#include <limits>
+#include <map>
 #include <unordered_map>
 
 namespace hpl {
@@ -52,8 +54,37 @@ namespace flex {
 		bool movedLastTick = false;
 	};
 
-	// FleX consumes six parallel arrays, with a single count for all shapes.
-	template<class T> struct cShapeArray
+	struct cRigid
+	{
+		int first;
+		float stiffness, invMass;
+		cVector3f center;
+		cMatrixf transform;
+		std::vector<cFloat3> rest;
+	};
+
+	static bool Finite(const cVector3f& v)
+	{
+		return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+	}
+
+	static bool IsRigidPose(const cMatrixf& pose)
+	{
+		// A saved pose must still be a proper rotation and translation.
+		// Any asset scale was already applied when sampling local positions.
+		for(float x : pose.v) if(!std::isfinite(x)) return false;
+		cQuaternion q(pose);
+		q.Normalize();
+		cMatrixf rotation = cMatrixf::Identity;
+		q.ToRotationMatrix(rotation);
+		rotation.SetTranslation(pose.GetTranslation());
+		for(int i = 0; i < 16; ++i)
+			if(!(std::abs(rotation.v[i] - pose.v[i]) < 1e-4f)) return false;
+		return true;
+	}
+
+	// FleX consumes parallel arrays for both shapes and rigid constraints.
+	template<class T> struct cUploadArray
 	{
 		std::vector<T> data;
 		cBuffer<T> buffer;
@@ -88,17 +119,6 @@ namespace flex {
 			mpSolver = mpApi->CreateSolver(mpApi->mpLibrary, &desc);
 			if(!mpSolver || !mReadback.Reserve(*mpApi, MaxParticles)) return false;
 
-			// The active set is a dense prefix. Appending particles only needs
-			// a range upload and an updated count, never a velocity round trip.
-			std::vector<int> indices(MaxParticles);
-			for(int i = 0; i < MaxParticles; ++i) indices[i] = i;
-			if(!mActive.Write(*mpApi, indices)) return false;
-			mpApi->SetActive(mpSolver, mActive.Get(), nullptr);
-
-			const int phase = NvFlexMakePhase(0, eNvFlexPhaseSelfCollide | eNvFlexPhaseFluid);
-			if(!mPhases.Write(*mpApi, std::vector<int>(MaxParticles, phase))) return false;
-			mpApi->SetPhases(mpSolver, mPhases.Get(), nullptr);
-
 			// In metres. Leave numPlanes zero: even the floor comes from Newton.
 			mParams.numIterations = 4;
 			mParams.radius = 0.1f;
@@ -121,13 +141,15 @@ namespace flex {
 		{
 			const int first = static_cast<int>(mvParticles.size());
 			const int count = side * side * side;
-			if(first + count > MaxParticles)
+			if(first + count + mlRigidParticles > MaxParticles)
 			{
 				Warning("FleX capacity reached (%d particles).\n", MaxParticles);
 				return false;
 			}
 
 			const float spacing = iPhysicsWorld::FlexSpacing;
+			// Match the rigid bodies' kg units at a reference density of 1000 kg/m^3.
+			const float invMass = 1.0f / (1000.0f * spacing * spacing * spacing);
 			const cVector3f origin = center - cVector3f(0.5f * (side - 1) * spacing);
 			std::vector<cFloat4> positions;
 			positions.reserve(count);
@@ -136,37 +158,118 @@ namespace flex {
 			for(int x = 0; x < side; ++x)
 			{
 				const cVector3f p = origin + cVector3f(float(x), float(y), float(z)) * spacing;
-				positions.push_back({p.x, p.y, p.z, 1});
+				positions.push_back({p.x, p.y, p.z, invMass});
 			}
 			const cFloat3 v = {velocity.x, velocity.y, velocity.z};
-			if(!mSpawn.Write(*mpApi, positions) || !mVelocity.Write(*mpApi, std::vector<cFloat3>(count, v)))
-				return false;
-
-			const NvFlexCopyDesc range = {0, first, count};
-			mpApi->SetParticles(mpSolver, mSpawn.Get(), &range);
-			mpApi->SetVelocities(mpSolver, mVelocity.Get(), &range);
-			mpApi->SetActiveCount(mpSolver, first + count);
+			if(!Spawn(first, positions, v)) return false;
 			for(const auto& p : positions) mvParticles.emplace_back(p.x, p.y, p.z);
-			Log("FleX: emitted %d particles (%d active).\n", count, first + count);
+			Log("FleX: emitted %d particles (%d active).\n", count, first + count + mlRigidParticles);
 			return true;
+		}
+
+		void ClearFluid() override
+		{
+			mlPending = 0;
+			mvParticles.clear();
+		}
+
+		int AddRigid(const std::vector<cVector3f>& samples, const cMatrixf& transform,
+					 float mass, float stiffness) override
+		{
+			if(samples.size() < 4 || samples.size() > MaxParticles - mlRigidParticles - mvParticles.size()
+				|| !std::isfinite(mass) || mass <= 0 || !(stiffness > 0 && stiffness <= 1)
+				|| mlNextHandle == (std::numeric_limits<int>::max)()) return 0;
+			const int count = static_cast<int>(samples.size());
+			cRigid rigid;
+			rigid.invMass = count / mass;
+			if(!std::isfinite(rigid.invMass)) return 0;
+			rigid.first = MaxParticles - mlRigidParticles - count;
+			rigid.stiffness = stiffness;
+			rigid.center = cVector3f(0);
+			for(const auto& v : samples) rigid.center += v;
+			rigid.center = rigid.center / float(count);
+			if(!Finite(rigid.center)) return 0;
+
+			rigid.rest.reserve(count);
+			for(const auto& v : samples)
+			{
+				const cVector3f local = v - rigid.center;
+				rigid.rest.push_back({local.x, local.y, local.z});
+			}
+
+			// Reserve compaction scratch before accepting a second rigid, so
+			// removing any body later never needs to allocate or stall for a map.
+			if(!mRigids.empty() && (!mMovePositions.Reserve(*mpApi, MaxParticles)
+				|| !mMoveVelocities.Reserve(*mpApi, MaxParticles))) return 0;
+			if(!PlaceRigid(rigid, transform)) return 0;
+			const int handle = mlNextHandle++;
+			mRigids.emplace(handle, std::move(rigid));
+			mlRigidParticles += count;
+			return handle;
+		}
+
+		bool ResetRigid(int handle, const cMatrixf& transform) override
+		{
+			auto it = mRigids.find(handle);
+			return it != mRigids.end() && PlaceRigid(it->second, transform);
+		}
+
+		bool GetRigidTransform(int handle, cMatrixf& transform) override
+		{
+			auto it = mRigids.find(handle);
+			if(it == mRigids.end()) return false;
+			transform = it->second.transform;
+			return true;
+		}
+
+		bool HasRigids() const override { return !mRigids.empty(); }
+
+		void RemoveRigid(int handle) override
+		{
+			auto it = mRigids.find(handle);
+			if(it == mRigids.end()) return;
+			const int first = MaxParticles - mlRigidParticles;
+			const int hole = it->second.first;
+			const int count = static_cast<int>(it->second.rest.size());
+			if(first < hole)
+			{
+				// Rigid particles occupy a packed suffix. Move surviving particles
+				// up over the hole on the GPU, preserving positions AND velocities.
+				const NvFlexCopyDesc read = {first, 0, hole - first};
+				const NvFlexCopyDesc write = {0, first + count, hole - first};
+				mpApi->GetParticles(mpSolver, mMovePositions.Get(), &read);
+				mpApi->GetVelocities(mpSolver, mMoveVelocities.Get(), &read);
+				mpApi->SetParticles(mpSolver, mMovePositions.Get(), &write);
+				mpApi->SetVelocities(mpSolver, mMoveVelocities.Get(), &write);
+				for(auto& entry : mRigids)
+					if(entry.second.first < hole) entry.second.first += count;
+			}
+			mRigids.erase(it);
+			mlRigidParticles -= count;
+			mbRigidsDirty = true;
 		}
 
 		bool Update(iPhysicsWorld& world, float dt) override
 		{
-			if(mvParticles.empty()) return true;
+			if(mvParticles.empty() && !HasRigids()) return true;
+			if(mbRigidsDirty && !SyncRigids()) return false;
 			if(!SyncBodies(world)) return false;
+			mpApi->SetActiveCount(mpSolver, mlRigidParticles + static_cast<int>(mvParticles.size()));
 			const cVector3f gravity = world.GetGravity();
 			for(int i = 0; i < 3; ++i) mParams.gravity[i] = gravity.v[i];
 			mpApi->SetParams(mpSolver, &mParams);
 			mpApi->UpdateSolver(mpSolver, dt, 3, false);
 
-			// Queue the download. Only wait for it if a consumer requests the
-			// result. Multiple physics ticks can precede a single rendered frame.
+			// Only poses are needed every physics tick. Fluid readback can
+			// wait until the next rendered frame.
+			if(HasRigids())
+				mpApi->GetRigids(mpSolver, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+					mRigidRotations.buffer.Get(), mRigidTranslations.buffer.Get());
 			mlPending = static_cast<int>(mvParticles.size());
 			const NvFlexCopyDesc range = {0, 0, mlPending};
-			mpApi->GetParticles(mpSolver, mReadback.Get(), &range);
+			if(mlPending) mpApi->GetParticles(mpSolver, mReadback.Get(), &range);
 			mpApi->Flush(mpApi->mpLibrary);
-			return true;
+			return !HasRigids() || ReadRigidPoses();
 		}
 
 		const std::vector<cVector3f>& GetParticles() override
@@ -198,6 +301,116 @@ namespace flex {
 		}
 
 	private:
+		// Reset a placement in its existing particle slots. Loading a map save
+		// never needs to compact other instances or re-sample the mesh.
+		bool PlaceRigid(cRigid& rigid, const cMatrixf& transform)
+		{
+			if(!IsRigidPose(transform)) return false;
+			std::vector<cFloat4> positions;
+			positions.reserve(rigid.rest.size());
+			for(const auto& v : rigid.rest)
+			{
+				const cVector3f p = cMath::MatrixMul(transform, rigid.center + cVector3f(v.x, v.y, v.z));
+				if(!Finite(p)) return false;
+				positions.push_back({p.x, p.y, p.z, rigid.invMass});
+			}
+			if(!Spawn(rigid.first, positions, {})) return false;
+			rigid.transform = transform;
+			mbRigidsDirty = true;
+			return true;
+		}
+
+		bool Spawn(int first, const std::vector<cFloat4>& positions, cFloat3 velocity)
+		{
+			const int count = static_cast<int>(positions.size());
+			if(!mSpawn.Write(*mpApi, positions) || !mVelocity.Write(*mpApi, std::vector<cFloat3>(count, velocity)))
+				return false;
+			const NvFlexCopyDesc range = {0, first, count};
+			mpApi->SetParticles(mpSolver, mSpawn.Get(), &range);
+			mpApi->SetVelocities(mpSolver, mVelocity.Get(), &range);
+			return true;
+		}
+
+		bool SyncRigids()
+		{
+			// Active indices list rigids first, then the dense fluid prefix.
+			// Emission and clearing change only the active count. Rebuild the
+			// phase and constraint arrays once after any batch of adds/removals.
+			std::vector<int> active(MaxParticles);
+			for(int i = 0; i < MaxParticles; ++i)
+				active[i] = i < mlRigidParticles ? MaxParticles - mlRigidParticles + i : i - mlRigidParticles;
+			std::vector<int> phases(MaxParticles, NvFlexMakePhase(0, eNvFlexPhaseSelfCollide | eNvFlexPhaseFluid));
+			int group = 0;
+			mRigidOffsets.data.push_back(0);
+			for(const auto& entry : mRigids)
+			{
+				const cRigid& rigid = entry.second;
+				// Different groups collide. Particles in one rigid never collide with each other.
+				const int phase = NvFlexMakePhase(++group, 0);
+				int index = rigid.first;
+				for(const auto& local : rigid.rest)
+				{
+					phases[index] = phase;
+					mRigidIndices.data.push_back(index++);
+					mRigidRest.data.push_back(local);
+				}
+				mRigidOffsets.data.push_back(static_cast<int>(mRigidIndices.data.size()));
+				mStiffness.data.push_back(rigid.stiffness);
+				mRigidRotations.data.push_back(cPose(rigid.transform).rotation);
+				const cVector3f center = cMath::MatrixMul(rigid.transform, rigid.center);
+				mRigidTranslations.data.push_back({center.x, center.y, center.z});
+			}
+			if(!mActive.Write(*mpApi, active) || !mPhases.Write(*mpApi, phases)
+				|| !mRigidOffsets.Upload(*mpApi) || !mRigidIndices.Upload(*mpApi)
+				|| !mRigidRest.Upload(*mpApi) || !mStiffness.Upload(*mpApi)
+				|| !mRigidRotations.Upload(*mpApi) || !mRigidTranslations.Upload(*mpApi)) return false;
+			mpApi->SetActive(mpSolver, mActive.Get(), nullptr);
+			mpApi->SetPhases(mpSolver, mPhases.Get(), nullptr);
+			// A zero count also clears the old constraints after the last removal.
+			if(mRigidIndices.buffer.Get())
+				mpApi->SetRigids(mpSolver, mRigidOffsets.buffer.Get(), mRigidIndices.buffer.Get(),
+					mRigidRest.buffer.Get(), nullptr, mStiffness.buffer.Get(), nullptr, nullptr,
+					mRigidRotations.buffer.Get(), mRigidTranslations.buffer.Get(), group, mlRigidParticles);
+			mbRigidsDirty = false;
+			return true;
+		}
+
+		bool ReadRigidPoses()
+		{
+			const cFloat4* rotations = mRigidRotations.buffer.Map();
+			if(!rotations) return false;
+			const cFloat3* translations = mRigidTranslations.buffer.Map();
+			if(!translations)
+			{
+				mRigidRotations.buffer.Unmap();
+				return false;
+			}
+			bool valid = true;
+			for(auto& entry : mRigids)
+			{
+				cRigid& rigid = entry.second;
+				const cFloat4& r = *rotations++;
+				const cFloat3& t = *translations++;
+				const float norm2 = r.x*r.x + r.y*r.y + r.z*r.z + r.w*r.w;
+				if(!std::isfinite(norm2) || norm2 < 1e-8f) { valid = false; break; }
+
+				cQuaternion q(r.w, r.x, r.y, r.z);
+				q.Normalize();
+				// FleX reports the center of mass. Mesh origins can be anywhere,
+				// including at the base of the object.
+				cMatrixf pose = cMatrixf::Identity;
+				q.ToRotationMatrix(pose);
+				const cVector3f pivot = cVector3f(t.x, t.y, t.z) - cMath::MatrixMul3x3(pose, rigid.center);
+				if(!Finite(pivot)) { valid = false; break; }
+				pose.SetTranslation(pivot);
+				rigid.transform = pose;
+			}
+			mRigidTranslations.buffer.Unmap();
+			mRigidRotations.buffer.Unmap();
+			if(!valid) Warning("FleX returned an invalid rigid body transform.\n");
+			return valid;
+		}
+
 		void ReleaseMeshes()
 		{
 			for(auto id : mvRetired) mpApi->DestroyTriangleMesh(mpApi->mpLibrary, id);
@@ -345,12 +558,23 @@ namespace flex {
 		cBuffer<cFloat3> mVelocity;
 		cBuffer<int> mPhases, mActive;
 
+		std::map<int, cRigid> mRigids;
+		int mlNextHandle = 1;
+		int mlRigidParticles = 0;
+		bool mbRigidsDirty = true;
+		cBuffer<cFloat4, eNvFlexBufferDevice> mMovePositions;
+		cBuffer<cFloat3, eNvFlexBufferDevice> mMoveVelocities;
+		cUploadArray<int> mRigidOffsets, mRigidIndices;
+		cUploadArray<float> mStiffness;
+		cUploadArray<cFloat3> mRigidRest, mRigidTranslations;
+		cUploadArray<cFloat4> mRigidRotations;
+
 		std::unordered_map<iPhysicsBody*, cBody> mBodies;
 		std::vector<NvFlexTriangleMeshId> mvRetired;
 		bool mbDirty = false;
-		cShapeArray<NvFlexCollisionGeometry> mGeometry;
-		cShapeArray<cFloat4> mPositions, mRotations, mPreviousPositions, mPreviousRotations;
-		cShapeArray<int> mFlags;
+		cUploadArray<NvFlexCollisionGeometry> mGeometry;
+		cUploadArray<cFloat4> mPositions, mRotations, mPreviousPositions, mPreviousRotations;
+		cUploadArray<int> mFlags;
 	};
 }
 

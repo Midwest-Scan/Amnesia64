@@ -604,6 +604,7 @@ bool cEditorInputFile::BrowseButton_OnPressed(iWidget* apWidget, const cGuiMessa
 		case eEditorResourceType_EntityFile:
 			sCatName = _W("Entities");
 			lstCatString.push_back(_W("*.ent"));
+			lstCatString.push_back(_W("*.flex"));
 			pEditor->ShowLoadFilePicker(mvTempLoadedFiles, cString::GetFilePathW(msTempLoadedFile), this, kGuiCallback(Browser_OnOkay), sCatName, lstCatString);
 			break;
 		}

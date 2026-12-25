@@ -41,6 +41,8 @@ public:
 	//tWString& GetMeshFileName();
 
 	cMeshEntity* CreateTempEntity(cWorld* apWorld);
+protected:
+	void BuildEntryName(tString& asEntryName) override;
 };
 
 class cEditorObjectIndexDirEntities : public iEditorObjectIndexDir

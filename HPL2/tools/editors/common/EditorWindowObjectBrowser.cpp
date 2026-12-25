@@ -56,6 +56,7 @@ bool iEditorObjectIndexEntryMeshObject::CreateFromFile(const tWString& asFilenam
 	iEditorObjectIndex* pIndex = mpParentDir->GetIndex();
 	
 	cMeshEntity* pMeshEntity = CreateTempEntity(pIndex->GetEditor()->GetTempWorld());
+	if(!pMeshEntity) return false;
 
 	mlTriangleCount = pMeshEntity->GetMesh()->GetTriangleCount();
 
@@ -78,6 +79,9 @@ bool iEditorObjectIndexEntryMeshObject::CreateFromXmlElement(cXmlElement* apElem
 {
 	if(iEditorObjectIndexEntry::CreateFromXmlElement(apElement)==false)
 		return false;
+
+	// Updated assets already recomputed bounds and triangle count in CreateFromFile.
+	if(IsUpdated()) return true;
 
 	mlTriangleCount = apElement->GetAttributeInt("TriCount");
 	mvBVMin = apElement->GetAttributeVector3f("BVMin");
@@ -112,6 +116,7 @@ void iEditorObjectIndexEntryMeshObject::BuildThumbnail()
 	{
 		pEditor->ShowLoadingWindow(_W("Loading"), _W("Creating Thumbnail"));
 		cMeshEntity* pEnt = CreateTempEntity(pEditor->GetTempWorld());
+		if(!pEnt) return;
 
 		//pEditor->GetThumbnailBuilder()->BuildThumbnailFromMesh(sMeshFilename,sThumbnailFilename);
 		pTmbBuilder->BuildThumbnailFromMeshEntity(pEnt, _W(""));
@@ -186,7 +191,7 @@ iEditorObjectIndexEntryMeshObject* cEditorWindowObjectBrowser::GetSelectedObject
 {
 	int lIndex = mpObjectList->GetSelectedItem();
 
-	if(lIndex==-1 || lIndex >(int)mvCurrentListedEntries.size())
+	if(lIndex<0 || lIndex>=(int)mvCurrentListedEntries.size())
 		return NULL;
 
 	return mvCurrentListedEntries[lIndex];

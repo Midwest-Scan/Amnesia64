@@ -368,6 +368,7 @@ bool cEngineEntityLoadedMeshAggregate::Create(const tString& asName)
 	cEditorEntityLoader* pLoader = pWorld->GetEditor()->GetEngineEntityLoader();
 
 	mpEntity = pLoader->LoadEntFile(mpParent->GetID(), asName, msFilename, pWorld->GetWorld(), false, true, true, false, true);
+	if(!mpEntity) return false;
 	mvLights = pLoader->GetLights();
 	mvBillboards = pLoader->GetBillboards();
 	mvParticleSystems = pLoader->GetParticleSystems();

@@ -457,7 +457,18 @@ void cEntityWrapperEntity::SetFilename(const tString& asX)
 	if(msFilename == asX)
 		return;
 
-	cEditorEditModeEntities* pEditMode = (cEditorEditModeEntities*)GetEditorWorld()->GetEditor()->GetEditMode("Entities");
+	iEditorBase* pEditor = GetEditorWorld()->GetEditor();
+	// A replacement chosen through the file picker bypasses the object
+	// browser preview. Check it before throwing away the current entity.
+	if(mpEngineEntity && cString::ToLowerCase(cString::GetFileExt(asX))=="flex")
+	{
+		cWorld* pWorld = pEditor->GetTempWorld();
+		cMeshEntity* pPreview = pEditor->GetEngineEntityLoader()->LoadEntFile(-1, "CheckFlexAsset", asX, pWorld);
+		if(!pPreview) return;
+		pWorld->DestroyMeshEntity(pPreview);
+	}
+
+	cEditorEditModeEntities* pEditMode = (cEditorEditModeEntities*)pEditor->GetEditMode("Entities");
 	iEntityWrapperType* pType = pEditMode->GetTypeFromEntFile(asX);
 	if(SetEntityType(pType)==false)
 		return;
@@ -466,8 +477,6 @@ void cEntityWrapperEntity::SetFilename(const tString& asX)
 
 	if(mpEngineEntity==NULL)
 		return;
-
-	iEditorBase* pEditor = GetEditorWorld()->GetEditor();
 
 	tWString sPath = pEditor->GetEngine()->GetResources()->GetFileSearcher()->GetFilePath(asX);
 	int lFileIndex = GetEditorWorld()->AddFilenameToIndex("Entities", cString::To8Char(sPath));

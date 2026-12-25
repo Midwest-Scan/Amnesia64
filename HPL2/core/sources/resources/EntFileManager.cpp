@@ -81,7 +81,9 @@ namespace hpl {
 	{
 		tWString sPath;
 		cEntFile* pEntFile;
-		tString asNewName = cString::SetFileExt(cString::ToLowerCase(asName), "ent");
+		tString asNewName = cString::ToLowerCase(asName);
+		if(cString::GetFileExt(asNewName) != "flex")
+			asNewName = cString::SetFileExt(asNewName, "ent");
 
 		BeginLoad(asName);
 		

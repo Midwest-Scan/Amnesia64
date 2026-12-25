@@ -18,6 +18,7 @@
  */
 
 #include "EditorBaseClasses.h"
+#include "resources/EntityLoader_Flex.h"
 
 #include "EditorWindowFactory.h"
 #include "EditorWindow.h"
@@ -94,26 +95,34 @@ cMeshEntity* cEditorEntityLoader::LoadEntFile(int alID, const tString& asName, c
 	cResources* pRes = mpEditor->GetEngine()->GetResources();
 	tWString sFullPath = pRes->GetFileSearcher()->GetFilePath(asFilename);
 
-	cMeshEntity* pEntity = NULL;
-	cXmlElement* pXmlEntity = NULL;
-
 	iXmlDocument* pDoc = pRes->LoadXmlDocument(asFilename);
 	if(pDoc==NULL)
 		return NULL;
 
-	pEntity = LoadEntityFromElement(alID, 
-									asName,
-									pDoc,
-									apWorld,
-									asFilename,
-									sFullPath,
-									abLoadAnims,
-									abLoadParticles,
-									abLoadBillboards,
-									abLoadSounds,
-									abLoadLights);
+	cMeshEntity* pEntity = NULL;
+	if(cString::ToLowerCase(cString::GetFileExt(asFilename))=="flex")
+	{
+		// Mirror the game's mesh-only interpretation. Never create physics or
+		// extra .ent components while indexing, previewing or editing a .flex.
+		cFlexAsset asset;
+		tString error;
+		if(asset.Parse(pDoc, error))
+		{
+			cXmlElement preview("Entity", NULL);
+			preview.CreateChildElement("ModelData")->CreateChildElement("Mesh")->SetAttributeString("Filename", asset.msMesh);
+			preview.CreateChildElement("UserDefinedVariables")->SetAttributeString("EntityType", "FlexRigid");
+			pEntity = LoadEntityFromElement(alID, asName, &preview, apWorld, asFilename, sFullPath);
+			if(!pEntity) error = "Cannot load mesh";
+		}
+		if(!pEntity)
+			Error("Could not preview '%s' (mesh '%s'): %s.\n", asFilename.c_str(), asset.msMesh.c_str(), error.c_str());
+	}
+	else
+	{
+		pEntity = LoadEntityFromElement(alID, asName, pDoc, apWorld, asFilename, sFullPath,
+			abLoadAnims, abLoadParticles, abLoadBillboards, abLoadSounds, abLoadLights);
+	}
 
-	
 	pRes->DestroyXmlDocument(pDoc);
 
 	return pEntity;

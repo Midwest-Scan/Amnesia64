@@ -41,11 +41,12 @@
       <GenerateDebugInformation Condition="'$(Configuration)'=='Release'">false</GenerateDebugInformation>
       <OptimizeReferences Condition="'$(Configuration)'=='Release'">true</OptimizeReferences>
       <AdditionalLibraryDirectories>$(OutDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>HPL2.lib;Newton.lib;AngelScript.lib;DevIL.lib;freealut.lib;GLEW.lib;jpeg.lib;ogg.lib;OpenAL32.lib;png.lib;SDL2.lib;theora.lib;vorbis.lib;zlib.lib;dbghelp.lib;winmm.lib;setupapi.lib;Imm32.lib;Version.lib;Avrt.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>HPL2.lib;Newton.lib;AngelScript.lib;DevIL.lib;freealut.lib;GLEW.lib;opengl32.lib;jpeg.lib;ogg.lib;OpenAL32.lib;png.lib;SDL2.lib;theora.lib;vorbis.lib;zlib.lib;dbghelp.lib;winmm.lib;setupapi.lib;Imm32.lib;Version.lib;Avrt.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="FlexSmoke.cpp" />
+    <ClInclude Include="FlexMeshTests.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Target Name="Run" DependsOnTargets="Build">

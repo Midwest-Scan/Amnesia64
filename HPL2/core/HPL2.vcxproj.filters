@@ -624,6 +624,9 @@
     <ClInclude Include="include\impl\FlexGeometryNewton.h">
       <Filter>Impl\Physics</Filter>
     </ClInclude>
+    <ClInclude Include="include\impl\FlexMesh.h">
+      <Filter>Impl\Physics</Filter>
+    </ClInclude>
     <ClInclude Include="include\impl\FlexWorld.h">
       <Filter>Impl\Physics</Filter>
     </ClInclude>
@@ -784,6 +787,9 @@
       <Filter>Resources</Filter>
     </ClInclude>
     <ClInclude Include="include\resources\EntityLoader_Object.h">
+      <Filter>Resources</Filter>
+    </ClInclude>
+    <ClInclude Include="include\resources\EntityLoader_Flex.h">
       <Filter>Resources</Filter>
     </ClInclude>
     <ClInclude Include="include\resources\FileSearcher.h">
@@ -1563,6 +1569,9 @@
     <ClCompile Include="sources\impl\FlexGeometryNewton.cpp">
       <Filter>Impl\Physics</Filter>
     </ClCompile>
+    <ClCompile Include="sources\impl\FlexMesh.cpp">
+      <Filter>Impl\Physics</Filter>
+    </ClCompile>
     <ClCompile Include="sources\impl\FlexWorld.cpp">
       <Filter>Impl\Physics</Filter>
     </ClCompile>
@@ -1711,6 +1720,9 @@
       <Filter>Resources</Filter>
     </ClCompile>
     <ClCompile Include="sources\resources\EntityLoader_Object.cpp">
+      <Filter>Resources</Filter>
+    </ClCompile>
+    <ClCompile Include="sources\resources\EntityLoader_Flex.cpp">
       <Filter>Resources</Filter>
     </ClCompile>
     <ClCompile Include="sources\resources\FileSearcher.cpp">
