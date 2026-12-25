@@ -178,6 +178,22 @@ float sceneDepth(vec2 uv)
 	return gl_ProjectionMatrix[3][2] / (2.0 * z - 1.0 + gl_ProjectionMatrix[2][2]);
 }
 
+// A single depth texel can span several centimetres at a grazing angle.
+// Interpolate projected depth for refraction only. Keep nearest samples
+// for reflection tracing and the final foreground check.
+float refractedSceneInvZ(vec2 uv)
+{
+	vec2 texel = uv / pixel - 0.5;
+	vec2 base = (floor(texel) + 0.5) * pixel;
+	vec2 f = fract(texel);
+	float a = texture2D(opaqueDepth,base).r;
+	float b = texture2D(opaqueDepth,base + vec2(pixel.x,0.0)).r;
+	float c = texture2D(opaqueDepth,base + vec2(0.0,pixel.y)).r;
+	float d = texture2D(opaqueDepth,base + pixel).r;
+	float depth = mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
+	return (2.0 * depth - 1.0 + gl_ProjectionMatrix[2][2]) / gl_ProjectionMatrix[3][2];
+}
+
 vec2 projection()
 {
 	return vec2(gl_ProjectionMatrix[0][0],gl_ProjectionMatrix[1][1]);
@@ -301,7 +317,8 @@ void main()
 	float invZ = texture2D(surface,uv).r;
 	if(invZ <= 0.0) discard;
 	float z = 1.0 / invZ;
-	float gap = sceneDepth(uv) - z;
+	float solid = sceneDepth(uv);
+	float gap = solid - z;
 	if(gap <= 0.0) discard;
 	vec3 p = vec3((2.0 * uv - 1.0) / projection(),-1.0) * z;
 	vec3 view = normalize(p);
@@ -323,7 +340,14 @@ void main()
 	vec2 offset = through - uv;
 	vec2 room = mix(uv,1.0 - uv,step(vec2(0.0),offset)) - 0.5 * pixel;
 	through = uv + offset * smoothstep(vec2(0.0),max(8.0 * pixel,4.0 * abs(offset)),room);
-	through = mix(uv,through,coverage * smoothstep(0.0,0.07,sceneDepth(through) - z));
+
+	// The thickness estimate can carry the ray past the floor. Reciprocal
+	// depth is linear along a projected ray and across a planar receiver,
+	// so clip the displacement where their depth difference reaches zero.
+	float startGap = gap * invZ / solid;
+	float endGap = 1.0 / max(-bent.z,0.001) - refractedSceneInvZ(through);
+	float fraction = startGap / (startGap - min(endGap,0.0));
+	through = mix(uv,through,coverage * fraction);
 	if(sceneDepth(through) < z) through = uv;
 	vec3 background = texture2D(scene,uv).rgb;
 	vec3 transmitted = texture2D(scene,through).rgb;
