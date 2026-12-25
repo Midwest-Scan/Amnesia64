@@ -132,6 +132,10 @@ namespace hpl {
 		void SetActive(bool abX);
 		bool IsActive(){ return mbActive;}
 
+		// Both standing and crouching colliders reference this character.
+		void SetFlexPlayer(bool abX){ mbFlexPlayer = abX; }
+		bool IsFlexPlayer() const { return mbFlexPlayer; }
+
 
 		///////////////////////////////////////
 		// Physical Properties
@@ -386,6 +390,7 @@ namespace hpl {
 		float mfMass;
 
 		bool mbActive;
+		bool mbFlexPlayer = false;
 
 		bool mbCollideCharacter;
 

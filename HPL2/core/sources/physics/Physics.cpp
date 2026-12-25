@@ -112,6 +112,24 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	void cPhysics::SetFlexSettings(const cFlexSettings& aSettings)
+	{
+		if(!aSettings.IsValid()) return;
+
+		mFlexSettings = aSettings;
+		for(auto* world : mlstWorlds)
+		{
+			if(world->SetFlexSettings(mFlexSettings)) continue;
+
+			// Keep this world's solver and rigid samples intact until the next map.
+			cFlexSettings live = mFlexSettings;
+			live.CopyAllocationFrom(world->GetFlexSettings());
+			world->SetFlexSettings(live);
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
 	bool cPhysics::CanPlayImpact()
 	{
 		if((int)mlstImpactCounts.size() >= mlMaxImpacts) return false;

@@ -15,6 +15,7 @@ namespace hpl {
 		bool mbGrabbable = false;
 
 		bool Parse(cXmlElement* apRoot, tString& asError);
+		bool Parse(cXmlElement* apRoot, tString& asError, float afSpacing);
 	};
 
 	class cEntityLoader_Flex : public iEntityLoader

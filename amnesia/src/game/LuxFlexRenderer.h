@@ -28,10 +28,10 @@ private:
 	struct cCaustics;
 	bool PrepareSurface(cRendererCallbackFunctions* apFunctions);
 	bool PrepareCaustics(cRendererCallbackFunctions* apFunctions);
-	void DrawCaustics(cRendererCallbackFunctions* apFunctions, cLightSpot* apLight, float afZoom, float afTurbidity,
+	void DrawCaustics(cRendererCallbackFunctions* apFunctions, cLightSpot* apLight, float afZoom, const cFlexSettings& aSettings,
 		iFrameBuffer* apScene, const cVector2f& avOrigin);
 	void FilterDepth(cRendererCallbackFunctions* apFunctions, iFrameBuffer** apBuffers,
-		iTexture** apTextures, const cVector2f& avPixel, bool abLight);
+		iTexture** apTextures, const cVector2f& avPixel, float afSampleScale, bool abLight);
 	void DrawSurface(cRendererCallbackFunctions* apFunctions, const cFlexSettings& aSettings, cLightSpot* apLight, float afZoom);
 
 	iLowLevelGraphics* mpGfx;

@@ -168,6 +168,9 @@ namespace hpl {
 
 		void SetUpdateColorCallback(void* apCallbackObject, tGuiCallbackFunc apCallback);
 
+		// Omit transparency controls and use six-digit hex values for opaque colors.
+		void SetRGBOnly();
+		void Cancel();
 		void SetColor(const cColor& aX);
 		const cColor& GetColor() { return mColor; }
 		const cVector3f& GetHSB() { return mvHSB; }
@@ -256,8 +259,6 @@ namespace hpl {
 		void AcceptPickedColor();
 		void RestorePreviewToOldColor();
 
-		void ClosePopUp();
-
 		void UpdateHSBInputs(bool abForce=false);
 		void UpdateRGBInputs(bool abForce=false);
 
@@ -278,6 +279,8 @@ namespace hpl {
 		float mfAlpha;
 		float mfOldAlpha;
 		bool mbShowTransPreview;
+		bool mbRGBOnly = false;
+		bool mbClosing = false;
 
 		iGraphicPickerMode* mpCurrentMode;
 

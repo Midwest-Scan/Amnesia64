@@ -2096,7 +2096,8 @@ namespace hpl {
 				while(pNewWidgetToFocus->IsVisible()==false && pNewWidgetToFocus->IsEnabled()==false);
 			}
 			
-			if(pNewWidgetToFocus && pNewWidgetToFocus->IsVisible() && pNewWidgetToFocus->IsEnabled())
+			if(pNewWidgetToFocus && pNewWidgetToFocus->IsVisible() && pNewWidgetToFocus->IsEnabled() &&
+			   (!mpAttentionWidget || pNewWidgetToFocus->IsConnectedTo(mpAttentionWidget)))
 			{
 				mpTabOrderWidget = pNewWidgetToFocus;
 				SetFocusedWidget(mpTabOrderWidget);

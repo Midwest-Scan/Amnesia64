@@ -248,12 +248,16 @@ static cLightSpot* SelectSpot(cRendererCallbackFunctions* f, const cVector3f& lo
 	return best;
 }
 
-// Bound the ellipsoids by the solver radius in both world and light space.
-static constexpr float kFlexParticleRadius = 0.1f;
+// Filter widths were tuned for the default grid. Keep their footprint in
+// particle spacings as the simulation resolution changes.
+static float FlexSampleScale(const cFlexSettings& settings)
+{
+	return settings.GetSpacing() / cFlexSettings().GetSpacing();
+}
 
 // Project each particle at its own depth. The corners of the world bounds
 // would combine a splash's height with the farthest edge of the pool.
-static float SpotCoverage(cLightSpot* spot, const std::vector<cFlexSurfaceParticle>& particles)
+static float SpotCoverage(cLightSpot* spot, const std::vector<cFlexSurfaceParticle>& particles, float particleRadius)
 {
 	const cMatrixf& view = spot->GetViewMatrix();
 	const cMatrixf& projection = spot->GetProjectionMatrix();
@@ -262,11 +266,11 @@ static float SpotCoverage(cLightSpot* spot, const std::vector<cFlexSurfacePartic
 	for(const auto& particle : particles)
 	{
 		const cVector3f p = cMath::MatrixMul(view,particle.mvPosition);
-		if(-p.z + kFlexParticleRadius <= nearClip) continue;
-		const float depth = -p.z - kFlexParticleRadius;
+		if(-p.z + particleRadius <= nearClip) continue;
+		const float depth = -p.z - particleRadius;
 		if(depth <= nearClip) return 1;
-		const float u = (cMath::Abs(p.x) + kFlexParticleRadius) * projection.m[0][0];
-		const float v = (cMath::Abs(p.y) + kFlexParticleRadius) * projection.m[1][1];
+		const float u = (cMath::Abs(p.x) + particleRadius) * projection.m[0][0];
+		const float v = (cMath::Abs(p.y) + particleRadius) * projection.m[1][1];
 		radius = cMath::Max(radius,cMath::Max(u,v) / depth);
 		if(radius >= 0.5f) break; // Even a 2x crop would clip the water.
 	}
@@ -385,10 +389,10 @@ void cLuxFlexRenderer::Draw(cRendererCallbackFunctions* f, iPhysicsWorld* world)
 			}
 			if(caustics)
 			{
-				const cVector3f padding(kFlexParticleRadius);
+				const cVector3f padding(settings.mfRadius);
 				spot = SelectSpot(f,lo-padding,hi+padding);
 				if(spot && !PrepareCaustics(f)) spot = NULL;
-				if(spot) zoom = mpCaustics->UpdateZoom(world,spot,SpotCoverage(spot,particles));
+				if(spot) zoom = mpCaustics->UpdateZoom(world,spot,SpotCoverage(spot,particles,settings.mfRadius));
 			}
 			mpBuffer->UpdateVertexPrefix(eVertexElementFlag_Position | eVertexElementFlag_Texture1 |
 				eVertexElementFlag_Texture2 | eVertexElementFlag_Texture3,count * 4);
@@ -420,7 +424,7 @@ void cLuxFlexRenderer::Draw(cRendererCallbackFunctions* f, iPhysicsWorld* world)
 	{
 		iGpuProgram* program = mSpheres.mpProgram;
 		f->SetProgram(program);
-		program->SetFloat(program->GetVariableId("radius"),0.52f * iPhysicsWorld::FlexSpacing);
+		program->SetFloat(program->GetVariableId("radius"),0.52f * settings.GetSpacing());
 		f->SetVertexBuffer(mpBuffer);
 		f->DrawCurrent();
 	}
@@ -481,11 +485,12 @@ static void SetFluidLight(cRendererCallbackFunctions* f, iGpuProgram* program)
 
 // Reuse the two separable filter pairs for camera and spotlight depth.
 void cLuxFlexRenderer::FilterDepth(cRendererCallbackFunctions* f, iFrameBuffer** buffer,
-	iTexture** tex, const cVector2f& pixel, bool light)
+	iTexture** tex, const cVector2f& pixel, float sampleScale, bool light)
 {
 	auto* program = mFilter.mpProgram;
 	f->SetProgram(program);
 	program->SetVec2f(program->GetVariableId("pixel"),pixel);
+	program->SetFloat(program->GetVariableId("sampleScale"),sampleScale);
 	program->SetInt(program->GetVariableId("lightPass"),light);
 	const int direction = program->GetVariableId("direction");
 	const int scale = program->GetVariableId("scale");
@@ -495,13 +500,13 @@ void cLuxFlexRenderer::FilterDepth(cRendererCallbackFunctions* f, iFrameBuffer**
 		f->SetFrameBuffer(buffer[vertical ? 0 : 1]);
 		f->SetTexture(2,tex[vertical ? 1 : 0]);
 		float radius = light ? (i < 2 ? 0.055f : 0.040f) : (i < 2 ? 0.122f : 0.089f);
-		program->SetFloat(scale,radius);
+		program->SetFloat(scale,radius * sampleScale);
 		program->SetVec2f(direction,vertical ? 0.f : 1.f,vertical ? 1.f : 0.f);
 		f->DrawQuad(cVector3f(-1,-1,0),cVector2f(2,2));
 	}
 }
 
-void cLuxFlexRenderer::DrawCaustics(cRendererCallbackFunctions* f, cLightSpot* spot, float zoom, float turbidity,
+void cLuxFlexRenderer::DrawCaustics(cRendererCallbackFunctions* f, cLightSpot* spot, float zoom, const cFlexSettings& settings,
 	iFrameBuffer* scene, const cVector2f& origin)
 {
 	auto& tex = mpCaustics->mpTexture;
@@ -529,7 +534,7 @@ void cLuxFlexRenderer::DrawCaustics(cRendererCallbackFunctions* f, cLightSpot* s
 	f->ClearFrameBuffer(eClearFrameBufferFlag_Color | eClearFrameBufferFlag_Depth,false);
 	iGpuProgram* p = mEllipsoids.mpProgram;
 	f->SetProgram(p);
-	p->SetFloat(p->GetVariableId("spacing"),iPhysicsWorld::FlexSpacing);
+	p->SetFloat(p->GetVariableId("spacing"),settings.GetSpacing());
 	p->SetInt(p->GetVariableId("lightPass"),1);
 	p->SetInt(p->GetVariableId("thicknessPass"),0);
 	f->SetVertexBuffer(mpBuffer);
@@ -537,7 +542,7 @@ void cLuxFlexRenderer::DrawCaustics(cRendererCallbackFunctions* f, cLightSpot* s
 	f->SetVertexBuffer(NULL);
 	f->SetDepthTest(false);
 	f->SetDepthWrite(false);
-	FilterDepth(f,buffer,tex,cVector2f(step),true);
+	FilterDepth(f,buffer,tex,cVector2f(step),FlexSampleScale(settings),true);
 
 	// Trace both paths once per sample, sharing their visibility decisions.
 	f->SetFrameBuffer(buffer[cCaustics::Paths]);
@@ -546,6 +551,7 @@ void cLuxFlexRenderer::DrawCaustics(cRendererCallbackFunctions* f, cLightSpot* s
 	p = mpCaustics->mTrace.mpProgram;
 	f->SetProgram(p);
 	p->SetFloat(p->GetVariableId("stepUV"),step);
+	p->SetFloat(p->GetVariableId("particleRadius"),settings.mfRadius);
 	p->SetFloat(p->GetVariableId("gridPixel"),1.f/cCaustics::GridSize);
 	p->SetMatrixf(p->GetVariableId("lightToView"),lightToView);
 	p->SetMatrixf(p->GetVariableId("viewToSpot"),viewToSpot);
@@ -562,7 +568,7 @@ void cLuxFlexRenderer::DrawCaustics(cRendererCallbackFunctions* f, cLightSpot* s
 	p = mpCaustics->mWave.mpProgram;
 	f->SetProgram(p);
 	p->SetFloat(p->GetVariableId("gridPixel"),1.f/cCaustics::GridSize);
-	p->SetFloat(p->GetVariableId("turbidity"),turbidity);
+	p->SetFloat(p->GetVariableId("turbidity"),settings.mfTurbidity);
 	p->SetVec2f(p->GetVariableId("pixel"),pixel);
 	p->SetMatrixf(p->GetVariableId("lightToView"),lightToView);
 	p->SetMatrixf(p->GetVariableId("camera"),f->GetFrustum()->GetProjectionMatrix());
@@ -634,13 +640,13 @@ void cLuxFlexRenderer::DrawSurface(cRendererCallbackFunctions* f, const cFlexSet
 	mpGfx->CopyFrameBufferToTexure(color,0,size,0);
 	f->SetTexture(1,tex[cTargets::OpaqueDepth]);
 	const cVector2f origin(float(pos.x),float(height - size.y - pos.y));
-	if(spot) DrawCaustics(f,spot,zoom,settings.mfTurbidity,scene,origin);
+	if(spot) DrawCaustics(f,spot,zoom,settings,scene,origin);
 
 	// Reuse the same stream for nearest depth and accumulated thickness.
 	iGpuProgram* program = mEllipsoids.mpProgram;
 	f->SetProgram(program);
 	program->SetVec2f(program->GetVariableId("pixel"),pixel);
-	program->SetFloat(program->GetVariableId("spacing"),iPhysicsWorld::FlexSpacing);
+	program->SetFloat(program->GetVariableId("spacing"),settings.GetSpacing());
 	program->SetInt(program->GetVariableId("lightPass"),0);
 	const int thicknessPass = program->GetVariableId("thicknessPass");
 	program->SetInt(thicknessPass,0);
@@ -662,7 +668,8 @@ void cLuxFlexRenderer::DrawSurface(cRendererCallbackFunctions* f, const cFlexSet
 	f->SetBlendMode(eMaterialBlendMode_None);
 	mpGfx->SetClearColor(f->GetSettings()->mClearColor);
 
-	FilterDepth(f,buffer,tex,pixel,false);
+	const float sampleScale = FlexSampleScale(settings);
+	FilterDepth(f,buffer,tex,pixel,sampleScale,false);
 
 	// The scene depth now includes the liquid for later translucent draws.
 	f->SetFrameBuffer(scene,true);
@@ -700,6 +707,7 @@ void cLuxFlexRenderer::DrawSurface(cRendererCallbackFunctions* f, const cFlexSet
 	program->SetInt(program->GetVariableId("reflections"),settings.mbScreenSpaceReflections ? 1 : 0);
 	program->SetInt(program->GetVariableId("useGGX"),settings.mbGGX ? 1 : 0);
 	program->SetFloat(program->GetVariableId("surfaceRoughness"),settings.mfSurfaceRoughness);
+	program->SetFloat(program->GetVariableId("sampleScale"),sampleScale);
 	program->SetFloat(program->GetVariableId("turbidity"),settings.mfTurbidity);
 	program->SetVec3f(program->GetVariableId("scatteringColor"),settings.mvScatteringColor);
 	SetFluidLight(f,program);

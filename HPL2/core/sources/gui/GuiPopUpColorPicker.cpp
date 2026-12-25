@@ -202,9 +202,9 @@ namespace hpl {
 	{
 		unsigned char pixelData[3];
 			
-		mpSliderBmp->GetPixel(0,0, 
-								cVector3l(cMath::FastPositiveFloatToInt(mfColorSliderPos*mpSliderBmp->GetSize().x),0,0), 
-								pixelData);
+		const float position = cMath::Clamp(mfColorSliderPos, 0.0f, 1.0f);
+		const int x = cMath::FastPositiveFloatToInt(position * (mpSliderBmp->GetSize().x - 1));
+		mpSliderBmp->GetPixel(0,0, cVector3l(x,0,0), pixelData);
 
 		mSliderMarkerCol.r = 1.0f - UCharColorToFloat(pixelData[0]);
 		mSliderMarkerCol.g = 1.0f - UCharColorToFloat(pixelData[1]);
@@ -676,6 +676,10 @@ namespace hpl {
 		pGfx->DestroyTexture(mpColorSliderTexture);
 
 		cGui* pGui = mpSet->GetGui();
+		// The image widgets only borrow the three dynamically created graphics.
+		pGui->DestroyGfx(mpImgColorBox->GetImage());
+		pGui->DestroyGfx(mpImgColorSlider->GetImage());
+		pGui->DestroyGfx(mpImgAlphaSlider->GetImage());
 		pGui->DestroyGfx(mpGfxBGPattern);
 		pGui->DestroyGfx(mpGfxHMarker);
 		pGui->DestroyGfx(mpGfxVMarker);
@@ -698,6 +702,27 @@ namespace hpl {
 	/////////////////////////////////////////////////////////////////////////////////
 
 	//-------------------------------------------------------------------------------
+
+	void cGuiPopUpColorPicker::SetRGBOnly()
+	{
+		mbRGBOnly = true;
+		mpCBAlpha->SetChecked(false);
+		mpCBAlpha->SetVisible(false);
+		mpCBAlpha->SetEnabled(false);
+		mpImgAlphaSlider->SetVisible(false);
+		mpImgAlphaSlider->SetEnabled(false);
+		mpInpVecRGBA->GetParent()->SetVisible(false);
+		mpInpVecRGBA->GetParent()->SetEnabled(false);
+
+		mpInpHexRGBA->GetParent()->SetPosition(mpCBAlpha->GetLocalPosition());
+		mpInpHexRGBA->SetMaxTextLength(6);
+		UpdateColor(true);
+	}
+
+	void cGuiPopUpColorPicker::Cancel()
+	{
+		if(!mbClosing) Window_OnClose(NULL, cGuiMessageData());
+	}
 
 	void cGuiPopUpColorPicker::SetColor(const cColor& aX)
 	{
@@ -888,6 +913,7 @@ namespace hpl {
 		// Accept button
 		if(apWidget == mvButtons[1])
 		{
+			mbClosing = true;
 			AcceptPickedColor();
 			SelfDestruct();
 		}
@@ -1153,6 +1179,20 @@ namespace hpl {
 		int lMaxLength = pTB->GetMaxTextLength();
 		tWString sHex = pTB->GetText();
 
+		if(mbRGBOnly)
+		{
+			// Don't turn an unfinished hex edit into a different color on focus loss.
+			if(sHex.size() != 6 || sHex.find_first_not_of(_W("0123456789ABCDEF")) != tWString::npos)
+				mpInpHexRGBA->SetText(cMath::RGBToHexW(mColor));
+			else
+			{
+				cColor color(1,1);
+				cMath::HexWToRGBHelper(sHex, color);
+				SetColor(color);
+			}
+			return true;
+		}
+
 		int lDiff = lMaxLength - (int)sHex.length();
 		sHex.insert(sHex.end(), lDiff, _W('0'));
 
@@ -1170,6 +1210,15 @@ namespace hpl {
 
 	void cGuiPopUpColorPicker::OnCloseSpecific()
 	{
+		mbClosing = true;
+		// Escape can interrupt a drag or a pending text edit. Release these while
+		// the picker modes and their textures still exist.
+		if(mbImgPressed)
+		{
+			mbImgPressed = false;
+			mpSet->PopAttentionWidget();
+		}
+		mpSet->SetFocusedWidget(mpWindow);
 		RestorePreviewToOldColor();
 	}
 	
@@ -1493,7 +1542,7 @@ namespace hpl {
 		mpFCurrentColor->SetBackGroundColor(previewColor);
 		//mpInpHexRGB->SetText(cMath::RGBToHexW(mColor));
 		//mpInpHexAlpha->SetText(cMath::UCharToHexStringW(FloatColorToUChar(mfAlpha)));
-		mpInpHexRGBA->SetText(cMath::RGBAToHexW(mColor));
+		mpInpHexRGBA->SetText(mbRGBOnly ? cMath::RGBToHexW(mColor) : cMath::RGBAToHexW(mColor));
 		//mpImgAlphaSlider->SetColorMul(cColor(mColor.r, mColor.g, mColor.b, 1));
 
 		tWString sVecRGBA;

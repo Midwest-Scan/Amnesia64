@@ -15,7 +15,7 @@
 inline void RunFlexMeshTests()
 {
 	using namespace hpl;
-	constexpr float spacing = iPhysicsWorld::FlexSpacing;
+	const float spacing = cFlexSettings().GetSpacing();
 	cMesh mesh("Box", L"test/box.dae", nullptr, nullptr);
 	auto* node = mesh.GetRootNode()->CreateChild("Cube");
 	const cVector3f offset(0.25f, -0.5f, 0.25f);
@@ -24,7 +24,7 @@ inline void RunFlexMeshTests()
 	auto* vb = hplNew(cVertexBufferOGL_Array, (nullptr, eVertexBufferDrawType_Tri,
 		eVertexBufferUsageType_Static, 36, 36));
 	mesh.CreateSubMesh("Cube")->SetVertexBuffer(vb);
-	cFlexMeshCache cache(cFlexSettings::DefaultMaxParticles);
+	cFlexMeshCache cache(16000, spacing);
 	tString error;
 	auto reject = [&](const cVector3f& scale, float expansion, const char* reason)
 	{
@@ -51,11 +51,11 @@ inline void RunFlexMeshTests()
 	reject(0.1f, 0, "Sub-resolution geometry accepted");
 	// The same 30x30x30 fill should fit exactly in a larger world.
 	reject(7.5f, 0, "Oversized particle cluster accepted");
-	cFlexMeshCache large(27000);
+	cFlexMeshCache large(27000, spacing);
 	const auto* largeFill = large.Get(&mesh, 7.5f, 0, error);
 	if(!largeFill || largeFill->size() != 27000)
 		throw std::runtime_error("Mesh filling ignored the increased particle limit");
-	cFlexMeshCache small(63);
+	cFlexMeshCache small(63, spacing);
 	if(small.Get(&mesh, 1, 0, error) || error.empty() || small.Size())
 		throw std::runtime_error("Mesh filling ignored the reduced particle limit");
 	reject(1000, 0, "Oversized sampling grid accepted");
@@ -84,6 +84,10 @@ inline void RunFlexMeshTests()
 	if(!samples) throw std::runtime_error(error);
 	if(samples->size() != 64 || (samples->front() - offset - cVector3f(spacing * 0.5f)).Length() > 1e-5f)
 		throw std::runtime_error("Incorrect cube fill or node transform");
+	cFlexMeshCache coarse(64, 2 * spacing);
+	const auto* coarseFill = coarse.Get(&mesh, 1, 0, error);
+	if(!coarseFill || coarseFill->size() != 8 || (coarseFill->front() - offset - cVector3f(spacing)).Length() > 1e-5f)
+		throw std::runtime_error("Mesh filling ignored custom particle spacing");
 	const auto* scaled = cache.Get(&mesh, cVector3f(1, 0.5f, 2), 0, error);
 	if(!scaled || scaled == samples || scaled->size() != 64 ||
 		(scaled->front() - offset * cVector3f(1, 0.5f, 2) - cVector3f(spacing * 0.5f)).Length() > 1e-5f)

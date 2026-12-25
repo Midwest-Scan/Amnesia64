@@ -231,6 +231,8 @@
     <ClCompile Include="LuxMainMenu_Profile.cpp" />
     <ClCompile Include="LuxMap.cpp" />
     <ClCompile Include="LuxMapHandler.cpp" />
+    <ClCompile Include="LuxFlexConfig.cpp" />
+    <ClCompile Include="LuxFlexMenu.cpp" />
     <ClCompile Include="LuxFlexRenderer.cpp" />
     <ClCompile Include="LuxMapHelper.cpp" />
     <ClCompile Include="LuxMessageHandler.cpp" />
@@ -342,6 +344,8 @@
     <ClInclude Include="LuxMainMenu_Profile.h" />
     <ClInclude Include="LuxMap.h" />
     <ClInclude Include="LuxMapHandler.h" />
+    <ClInclude Include="LuxFlexConfig.h" />
+    <ClInclude Include="LuxFlexMenu.h" />
     <ClInclude Include="LuxFlexRenderer.h" />
     <ClInclude Include="LuxFlexCaustics.h" />
     <ClInclude Include="LuxFlexShaders.h" />

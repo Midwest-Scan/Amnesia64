@@ -179,6 +179,14 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	void cConfigFile::RemoveAttribute(const tString& asLevel, const tString& asName)
+	{
+		if(TiXmlElement* pLevelElem = mpXmlDoc->FirstChildElement(asLevel.c_str()))
+			pLevelElem->RemoveAttribute(asName.c_str());
+	}
+
+	//-----------------------------------------------------------------------
+
 	void cConfigFile::SetString(const tString& asLevel, const tString& asName, const tString& asVal)
 	{
 		TiXmlElement *pLevelElem = mpXmlDoc->FirstChildElement(asLevel.c_str());

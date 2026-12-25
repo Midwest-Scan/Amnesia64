@@ -74,7 +74,9 @@ namespace hpl {
 
 		iPhysicsWorld* CreateWorld(bool abAddSurfaceData);
 		void DestroyWorld(iPhysicsWorld* apWorld);
-		void SetFlexSettings(const cFlexSettings& aSettings){ mFlexSettings = aSettings; }
+		void SetFlexSettings(const cFlexSettings& aSettings);
+		// The requested allocation may differ from a running world's fixed allocation.
+		const cFlexSettings& GetFlexSettings() const { return mFlexSettings; }
 
 		cSurfaceData *CreateSurfaceData(const tString& asName);
 		cSurfaceData *GetSurfaceData(const tString& asName);

@@ -7,6 +7,7 @@
 
 namespace hpl {
 
+	struct cFlexSettings;
 	struct cFlexRigidMotion;
 	struct cFlexSurfaceParticle;
 	class iCharacterBody;
@@ -17,7 +18,7 @@ namespace hpl {
 	class iFlexWorld
 	{
 	public:
-		static std::unique_ptr<iFlexWorld> Create(int alMaxParticles);
+		static std::unique_ptr<iFlexWorld> Create(const cFlexSettings& aSettings);
 		virtual ~iFlexWorld() = default;
 		virtual bool Emit(const cVector3f& avCenter, const cVector3f& avVelocity, int alSide) = 0;
 		virtual void ClearFluid() = 0;

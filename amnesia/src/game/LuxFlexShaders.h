@@ -116,7 +116,7 @@ void main()
 static const char* FilterFS = R"glsl(#version 120
 uniform sampler2D surface;
 uniform vec2 pixel, direction;
-uniform float scale;
+uniform float scale, sampleScale;
 uniform bool lightPass;
 
 void main()
@@ -152,7 +152,7 @@ void main()
 			// depth difference gives both zero weight.
 			if(any(greaterThan(plus,vec2(1.0)))) values.x = 0.0;
 			if(any(lessThan(minus,vec2(0.0)))) values.y = 0.0;
-			float limit = 0.12 + 0.15 * x;
+			float limit = (0.12 + 0.15 * x) * sampleScale;
 			vec2 dz = abs(values - center) * z / max(values,vec2(1e-12));
 			vec2 w = exp(-2.8 * x*x) * (1.0 - smoothstep(0.45 * limit, limit, dz));
 			vec2 delta = (values - center) * w;
@@ -176,7 +176,7 @@ void main()
 			if(any(lessThan(tap,vec2(0.0))) || any(greaterThan(tap,vec2(1.0)))) continue;
 			float value = texture2D(surface,tap).r;
 			if(value <= 0.0) continue;
-			float limit = 0.12 + min(1.4, abs(x) * scale * min(16.0,2.0 + z * 2.0));
+			float limit = 0.12 * sampleScale + min(1.4, abs(x) * scale * min(16.0,2.0 + z * 2.0));
 			float dz = abs(value - center) * z / value;
 			float weight = exp(-2.8 * x*x) * (1.0 - smoothstep(0.45 * limit, limit, dz));
 			float delta = (value - center) * weight;
@@ -203,7 +203,7 @@ uniform float coneSlope;
 uniform sampler2D scene, opaqueDepth, surface, thickness;
 uniform vec2 pixel, viewportOrigin;
 uniform bool reflections, useGGX;
-uniform float surfaceRoughness, turbidity;
+uniform float surfaceRoughness, turbidity, sampleScale;
 uniform vec3 scatteringColor;
 uniform vec4 lightPosition, lightColor;
 uniform vec3 roomCenter, roomHalfSize, roomLight;
@@ -253,7 +253,7 @@ vec3 surfaceNormal(vec2 uv, vec3 p, float invZ, out float coverage, out float co
 	vec2 sum = vec2(0.0), rhs = vec2(0.0), squares = vec2(0.0);
 	float weight = 0.0, xy = 0.0, height = 0.0;
 	float expected = 0.0, covered = 0.0, area = 0.0;
-	float falloff = mix(0.24,0.10,smoothstep(1.6,4.0,0.006 * projection().y * invZ / pixel.y));
+	float falloff = mix(0.24,0.10,smoothstep(1.6,4.0,0.006 * sampleScale * projection().y * invZ / pixel.y));
 	for(int y = -3; y <= 3; ++y)
 	for(int x = -3; x <= 3; ++x)
 	{
@@ -272,7 +272,7 @@ vec3 surfaceNormal(vec2 uv, vec3 p, float invZ, out float coverage, out float co
 		float value = texture2D(surface,tap).r;
 		if(value <= 0.0) continue;
 		float d = value - invZ;
-		float limit = 0.18 + length(du) * min(0.21,0.017 * p.z * p.z);
+		float limit = 0.18 * sampleScale + length(du) * min(0.21,0.017 * p.z * p.z);
 		float valid = 1.0 - smoothstep(0.65 * limit,limit,abs(d * p.z) / value);
 		float w = kernel * valid;
 		covered += local * valid;
@@ -379,7 +379,7 @@ float opticalDepth(vec2 uv, float invZ)
 {
 	// Average over a fraction of a particle. This prevents individual
 	// ellipsoid chords from showing up in refraction on shallow sheets.
-	vec2 stepUV = pixel * clamp(0.008 * projection().y * invZ / pixel.y,1.0,4.0);
+	vec2 stepUV = pixel * clamp(0.008 * sampleScale * projection().y * invZ / pixel.y,1.0,4.0);
 	float sum = 0.0;
 	for(int y = -2; y <= 2; ++y)
 	for(int x = -2; x <= 2; ++x)

@@ -11,7 +11,7 @@ static const char* TraceFS = R"glsl(#version 120
 uniform sampler2D water, opaqueDepth;
 uniform sampler2DShadow shadow;
 uniform mat4 lightToView, camera, viewToSpot;
-uniform float stepUV, gridPixel;
+uniform float stepUV, gridPixel, particleRadius;
 uniform bool hasShadow;
 
 float sampleZ(vec2 uv)
@@ -84,7 +84,7 @@ void main()
 	vec2 h = vec2(stepUV * 1.05,0.0);
 	vec4 z = vec4(sampleZ(uv+h),sampleZ(uv-h),sampleZ(uv+h.yx),sampleZ(uv-h.yx));
 	if(any(lessThanEqual(z,vec4(0.0))) ||
-	   any(greaterThan(abs(z-center)*p.z*p.z,vec4(0.10)))) return;
+	   any(greaterThan(abs(z-center)*p.z*p.z,vec4(particleRadius)))) return;
 	vec2 slope = (z.xz - z.yw) * 0.5;
 	vec2 scale = 2.0 * h.x / proj;
 	vec3 n = normalize(cross(vec3(scale.x,0,0)-p*slope.x,vec3(0,scale.y,0)-p*slope.y));

@@ -52,7 +52,7 @@ namespace
 	void CheckContact(const char* label, float y, float surface)
 	{
 		std::printf("%s: particle %.4f m, surface %.4f m\n", label, y, surface);
-		Check(std::abs(y - surface - 0.5f * iPhysicsWorld::FlexSpacing) < 0.01f,
+		Check(std::abs(y - surface - cFlexSettings().GetCollisionDistance()) < 0.01f,
 			"Particle missed the expected surface");
 	}
 
@@ -109,6 +109,11 @@ namespace
 		body->SetAttribute("Stiffness", "0.9");
 		body->SetAttribute("ParticleExpansion", "-2");
 		Check(!asset.Parse(&root, error), "Excess expansion accepted");
+		body->SetAttribute("ParticleExpansion", "0.04");
+		Check(asset.Parse(&root, error) && asset.Parse(&root, error, 0.1f),
+			"Editor rejected an expansion valid for a coarser grid");
+		Check(!asset.Parse(&root, error, cFlexSettings().GetSpacing()),
+			"Runtime accepted expansion larger than half the active spacing");
 		body->SetAttribute("ParticleExpansion", "0.012");
 		Check(asset.Parse(&root, error), "Valid asset rejected");
 		mesh->SetAttribute("Filename", "box.ent");
@@ -118,7 +123,7 @@ namespace
 	void CheckCapacity(cPhysicsWorldNewton& world)
 	{
 		const cFlexSettings defaults = world.GetFlexSettings();
-		Check(defaults.mlMaxParticles == 16000, "Unexpected default particle budget");
+		Check(defaults.mlMaxParticles == 100000, "Unexpected default particle budget");
 		auto settings = defaults;
 		for(int invalid : {0, -1, (std::numeric_limits<int>::max)()})
 		{
@@ -141,6 +146,75 @@ namespace
 		Step(world, 2, 27000);
 		world.ClearFlexParticles();
 		Check(world.SetFlexSettings(defaults), "Could not restore world defaults");
+	}
+
+	void CheckPhysics(cPhysicsWorldNewton& world)
+	{
+		const auto defaults = world.GetFlexSettings();
+		const auto gravity = world.GetGravity();
+		Check(defaults.mfStaticFriction == 0 && defaults.mfDynamicFriction == 0.1f &&
+			defaults.mbAutoParticleFriction && std::abs(defaults.GetParticleFriction() - 0.01f) < 1e-6f,
+			"Unexpected default FleX friction");
+		Check(defaults.mlIterations == 4 && defaults.mlSubsteps == 3 && defaults.mfTimeScale == 1 &&
+			defaults.mbPlayerCollision && defaults.mfGravity == -9.81f && world.GetFlexGravity() == gravity,
+			"Unexpected default solver settings");
+		auto settings = defaults;
+		settings.mfDynamicFriction = 0.4f;
+		settings.mfParticleFriction = 0;
+		Check(std::abs(settings.GetParticleFriction() - 0.04f) < 1e-6f, "Automatic particle friction did not track dynamic friction");
+		settings.mbAutoParticleFriction = false;
+		Check(settings.GetParticleFriction() == 0 && settings.IsValid(), "Explicit zero particle friction ignored");
+
+		settings.mlIterations = 0;
+		Check(!world.SetFlexSettings(settings), "Zero iterations accepted");
+		settings.mlIterations = 2;
+		settings.mlSubsteps = cFlexSettings::MaxSubsteps + 1;
+		Check(!world.SetFlexSettings(settings), "Excess substeps accepted");
+		settings.mlSubsteps = 2;
+		settings.mfTimeScale = cFlexSettings::MinTimeScale * 0.5f;
+		Check(!world.SetFlexSettings(settings), "Unsafe nonzero time scale accepted");
+
+		settings.mfTimeScale = 0;
+		settings.mlMaxParticles = 1000;
+		settings.mfRadius = 0.2f;
+		settings.mfRestDistanceRatio = 0.6f;
+		settings.mfCollisionDistanceRatio = 0.75f;
+		Check(world.SetFlexSettings(settings), "Custom solver settings rejected");
+		Check(world.EmitFlexFluid(cVector3f(-3, 3, 0), 0, 2), "Could not emit custom fluid lattice");
+		Step(world, 3, 8);
+		const auto& lattice = world.GetFlexParticles();
+		Check(std::abs(lattice[1].x - lattice[0].x - 0.12f) < 1e-5f, "Fluid spacing ignored radius or rest distance");
+		for(auto field : {&cFlexSettings::mfRadius, &cFlexSettings::mfRestDistanceRatio, &cFlexSettings::mfCollisionDistanceRatio})
+		{
+			auto changed = settings;
+			changed.*field = defaults.*field;
+			Check(changed.IsValid() && !world.SetFlexSettings(changed), "Changed particle distances under a live solver");
+		}
+
+		// A probe travelling at 2 m/s should advance 20 cm in twelve half-speed ticks.
+		settings.mfTimeScale = 0.5f;
+		settings.mfGravity = 0;
+		Check(world.SetFlexSettings(settings) && world.GetFlexGravity() == cVector3f(0) && world.GetGravity() == gravity,
+			"Zero FleX gravity should leave Newton gravity alone");
+		settings.mfGravity = 8;
+		Check(world.SetFlexSettings(settings) && world.GetGravity() == gravity, "FleX gravity affected Newton");
+		Check(world.EmitFlexFluid(cVector3f(0, 3, 0), cVector3f(2, 0, 0), 1), "Could not emit time scale probe");
+		Step(world, 12, 9);
+		const auto probe = world.GetFlexParticles().back();
+		Check(std::abs(probe.x - 0.2f) < 0.01f && std::abs(probe.y - 3.04f) < 0.01f,
+			"Time scale or custom gravity did not reach the solver");
+		settings.mfTimeScale = 0;
+		Check(world.SetFlexSettings(settings), "Could not pause FleX");
+		Step(world, 6, 9);
+		Check(world.GetFlexParticles().back() == probe, "FleX advanced while paused");
+		settings.mfTimeScale = 1;
+		settings.mfGravity = defaults.mfGravity;
+		Check(world.SetFlexSettings(settings), "Could not resume FleX");
+		Step(world, 60, 9);
+		Check(std::abs(world.GetFlexParticles().back().y - 1.09f) < 0.01f,
+			"Resumed particle missed the custom contact distance");
+		world.ClearFlexParticles();
+		Check(world.SetFlexSettings(defaults), "Could not restore solver defaults");
 	}
 
 	void CheckSurfaceSamples(const std::vector<cFlexSurfaceParticle>& surface, const std::vector<cVector3f>& raw,
@@ -260,9 +334,9 @@ namespace
 
 	void CheckRigids(cPhysicsWorldNewton& world)
 	{
-		auto solver = iFlexWorld::Create(world.GetFlexSettings().mlMaxParticles);
+		auto solver = iFlexWorld::Create(world.GetFlexSettings());
 		Check(solver != nullptr, "No GPU solver");
-		const float s = iPhysicsWorld::FlexSpacing;
+		const float s = world.GetFlexSettings().GetSpacing();
 		std::vector<cVector3f> samples;
 		for(int x = 0; x < 6; ++x)
 		for(int y = 0; y < 4; ++y)
@@ -344,8 +418,6 @@ namespace
 		solver->ClearFluid();
 		const int lower = solver->AddRigid(samples, a, 12, 1);
 		const auto defaults = world.GetFlexSettings();
-		Check(defaults.mfStaticFriction == 0.4f && defaults.mfDynamicFriction == 0.4f,
-			"Unexpected default FleX friction");
 		// Repeat the same slide on the cached floor with the solver already running.
 		auto slide = [&]()
 		{
@@ -365,7 +437,8 @@ namespace
 		const float frictionless = slide();
 		Check(world.SetFlexSettings(defaults), "Could not restore friction");
 		std::printf("Slide in one second: default %.3f m, zero dynamic friction %.3f m\n", normal, frictionless);
-		Check(normal > 0 && normal < 0.75f && frictionless > 1.4f, "FleX dynamic friction did not control sliding");
+		Check(normal > 0 && normal + 0.1f < frictionless && frictionless > 1.4f,
+			"FleX dynamic friction did not control sliding");
 
 		const int upper = solver->AddRigid(samples, b, 12, 1);
 		Check(lower && upper && !solver->ResetRigid(first, b), "Unexpected handle reuse");
@@ -380,6 +453,7 @@ namespace
 		// Drop two boxes onto a wide character collider. Only the held one
 		// should pass through it, and both must still collide with the floor.
 		auto* holder = world.CreateCharacterBody("Holder", cVector3f(2, 1, 2));
+		holder->SetFlexPlayer(true);
 		holder->SetPosition(cVector3f(0, 2, 0));
 		const auto left = cMath::MatrixTranslate(cVector3f(-0.65f, 3, -0.1f));
 		const auto right = cMath::MatrixTranslate(cVector3f(0.13f, 3, -0.1f));
@@ -394,6 +468,25 @@ namespace
 		step(75);
 		Check(solver->GetRigidTransform(lower, pose) && std::abs(pose.GetTranslation().y - 2.5f) < 0.05f,
 			"Release did not restore holder collisions");
+		// Filter the existing player collider without disabling other characters.
+		auto* npc = world.CreateCharacterBody("NPC", cVector3f(2, 1, 2));
+		npc->SetPosition(cVector3f(3, 2, 0));
+		settings = defaults;
+		settings.mbPlayerCollision = false;
+		Check(!npc->IsFlexPlayer() && world.SetFlexSettings(settings), "Could not disable player collision");
+		Check(solver->ResetRigid(lower, left) &&
+			solver->ResetRigid(upper, cMath::MatrixTranslate(cVector3f(2.7f, 3, -0.1f))), "Could not reset collision probes");
+		step(75);
+		Check(solver->GetRigidTransform(lower, pose) && std::abs(pose.GetTranslation().y - 1) < 0.05f,
+			"Disabled player collider still blocked a rigid");
+		Check(solver->GetRigidTransform(upper, pose) && std::abs(pose.GetTranslation().y - 2.5f) < 0.05f,
+			"Disabling player collision also disabled NPC collision");
+		Check(world.SetFlexSettings(defaults) && solver->ResetRigid(lower, left), "Could not restore player collision");
+		step(75);
+		Check(solver->GetRigidTransform(lower, pose) && std::abs(pose.GetTranslation().y - 2.5f) < 0.05f,
+			"Re-enabled player collider missed rigid");
+		solver->ForgetBody(npc->GetCurrentBody());
+		world.DestroyCharacterBody(npc);
 		solver->ForgetBody(holder->GetCurrentBody());
 		world.DestroyCharacterBody(holder);
 	}
@@ -412,7 +505,13 @@ namespace
 			"Accepted nonfinite velocity");
 		iPhysicsBody* floor = CreateFloor(world);
 		CheckCapacity(world);
+		CheckPhysics(world);
 		CheckSurface(world);
+
+		// The mixed rigid/fluid and final append tests depend on an exact budget.
+		auto budget = world.GetFlexSettings();
+		budget.mlMaxParticles = 16000;
+		Check(world.SetFlexSettings(budget), "Could not set the mixed solver budget");
 		CheckRigids(world);
 		iPhysicsBody* box = world.CreateBody("Lift", world.CreateBoxShape(cVector3f(1, 0.5f, 1), nullptr));
 		box->SetPosition(cVector3f(0, 2, 0));

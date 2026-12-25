@@ -19,10 +19,7 @@
 
 #include "LuxBase.h"
 
-#include <cctype>
-#include <limits>
-#include <sstream>
-
+#include "LuxFlexConfig.h"
 #include "LuxInputHandler.h"
 
 #include "LuxMapHandler.h"
@@ -1097,49 +1094,6 @@ void cLuxBase::SaveConfig()
 
 //-----------------------------------------------------------------------
 
-// Zero is meaningful for several FleX settings. Keep the individual default
-// when a malformed value would otherwise be parsed as zero.
-static void ReadFlexSetting(cConfigFile* config, const char* name, bool& setting)
-{
-	const tString text = cString::ToLowerCase(config->GetString("FleX", name, ""));
-	if(text.empty()) return;
-	if(text == "true" || text == "1") setting = true;
-	else if(text == "false" || text == "0") setting = false;
-	else Warning("Invalid FleX %s '%s' in game.cfg, using %s.\n", name, text.c_str(), setting ? "true" : "false");
-}
-
-static void ReadFlexSetting(cConfigFile* config, const char* name, cVector3f& color)
-{
-	const tString text = config->GetString("FleX", name, "");
-	if(text.empty()) return;
-
-	std::istringstream input(text);
-	cVector3f value;
-	if((input >> value.x) && std::isspace(input.peek()) &&
-	   (input >> value.y) && std::isspace(input.peek()) &&
-	   (input >> value.z) && (input >> std::ws).eof() && cFlexSettings::IsValidScatteringColor(value))
-		color = value;
-	else
-		Warning("Invalid FleX %s '%s' in game.cfg, using %g %g %g.\n", name, text.c_str(), color.x, color.y, color.z);
-}
-
-template<class T>
-static void ReadFlexSetting(cConfigFile* config, const char* name, T& setting,
-	T minimum = 0, T maximum = (std::numeric_limits<T>::max)())
-{
-	const tString text = config->GetString("FleX", name, "");
-	if(text.empty()) return;
-
-	std::istringstream input(text);
-	T value;
-	if((input >> value) && (input >> std::ws).eof() && value >= minimum && value <= maximum)
-		setting = value;
-	else
-		Warning("Invalid FleX %s '%s' in game.cfg, using %g.\n", name, text.c_str(), static_cast<double>(setting));
-}
-
-//-----------------------------------------------------------------------
-
 bool cLuxBase::InitEngine()
 {
 	//////////////////////////////////////////////////////////////////
@@ -1220,20 +1174,7 @@ bool cLuxBase::InitEngine()
 #endif
 
 	// A map can allocate its solver while loading the first .flex placement.
-	cFlexSettings flex;
-	ReadFlexSetting(mpGameCfg, "MaxParticles", flex.mlMaxParticles, 1, cFlexSettings::ParticleLimit);
-	ReadFlexSetting(mpGameCfg, "StaticFriction", flex.mfStaticFriction);
-	ReadFlexSetting(mpGameCfg, "DynamicFriction", flex.mfDynamicFriction);
-	ReadFlexSetting(mpGameCfg, "SurfaceRendering", flex.mbSurfaceRendering);
-	ReadFlexSetting(mpGameCfg, "ScreenSpaceReflections", flex.mbScreenSpaceReflections);
-	ReadFlexSetting(mpGameCfg, "Caustics", flex.mbCaustics);
-	ReadFlexSetting(mpGameCfg, "GGX", flex.mbGGX);
-	ReadFlexSetting(mpGameCfg, "SurfaceRoughness", flex.mfSurfaceRoughness, 0.0f, 1.0f);
-	ReadFlexSetting(mpGameCfg, "Turbidity", flex.mfTurbidity);
-	ReadFlexSetting(mpGameCfg, "ScatteringColor", flex.mvScatteringColor);
-	ReadFlexSetting(mpGameCfg, "Smoothing", flex.mfSmoothing, 0.0f, 1.0f);
-	ReadFlexSetting(mpGameCfg, "AnisotropyScale", flex.mfAnisotropyScale);
-	mpEngine->GetPhysics()->SetFlexSettings(flex);
+	mpEngine->GetPhysics()->SetFlexSettings(LuxFlexConfig::Load(mpMainConfig));
 	mpEngine->GetPhysics()->LoadSurfaceData(msMaterialConfigPath);
 
 	/////////////////////////

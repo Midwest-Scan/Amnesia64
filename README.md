@@ -102,15 +102,20 @@ Model Editor export or changes to `EntityTypes.cfg` are needed.
 | `Filename` | Collada mesh in the game's resource paths. A bare filename resolves beside the asset. |
 | `Mass` | Required positive mass in kg, distributed uniformly among the samples. |
 | `Stiffness` | Shape matching strength in (0, 1]. Defaults to 1. |
-| `ParticleExpansion` | Surface particle offset in metres along the sampled outward normal. Defaults to 0. Magnitude must be less than 0.0325 m. |
+| `ParticleExpansion` | Surface particle offset in metres along the sampled outward normal. Defaults to 0. Magnitude must be less than half the rest distance (0.0325 m by default). |
 | `Grabbable` | Set to `true` to allow grabbing and throwing. Defaults to `false`. Applies to all placements of this asset. |
 
 Use a closed, consistently wound triangle mesh without bones or animations.
 All visible submeshes form one rigid body. Use finite, positive placement
-scales. HPL2 samples the scaled mesh at 0.065 m spacing and reuses the result
-within each physics world for matching mesh paths, scales and expansions.
-Changing placement, mass or stiffness does not resample the mesh. The sample
-box uses 845 particles at unit scale and 125 at half scale.
+scales. HPL2 samples the scaled mesh at the fluid rest distance (0.065 m by
+default) and reuses the result within each physics world for matching mesh
+paths, scales and expansions. Changing placement, mass or stiffness does
+not resample the mesh. With default spacing the sample box uses 845 particles
+at unit scale and 125 at half scale.
+
+The Level Editor previews the mesh without a solver. It allows expansion
+values compatible with any supported spacing. The game checks each placement
+against the active spacing when loading the map.
 
 The sampler limits each axis to 128 cells, each mesh to 100,000 triangles
 and the projected triangle tests to four million. Thin details can disappear
@@ -137,20 +142,71 @@ reloads at rest with the player's hands free. Fluid is transient.
 
 ### FleX settings
 
-Lux uses these defaults when the game's `config/game.cfg` has no FleX section.
-To tune them, add this top-level element and restart Lux. Each attribute is
-optional. A missing or invalid value falls back to its own default.
+Press the **backquote / tilde** key (below Esc on a US keyboard) during play
+or in a menu to open **FleX settings**. The simulation keeps running during
+play. **Apply** validates and saves all fields, even when automatic saving on
+exit is disabled. **Defaults** fills in the values below. **Close**, **Esc**
+or the same hotkey discards any edits you haven't applied.
+
+On **Rendering**, click **Pick...** or the scattering color swatch to open the HPL2
+color picker. Choose a color visually, edit HSB or RGB values, or enter
+six hexadecimal digits (`RRGGBB`). **OK** updates the swatch. **Cancel** or **Esc**
+keeps the previous color. Choose **Apply** in the settings panel to use and
+save the color. Opening the picker preserves the original RGB precision.
+
+Lux stores these preferences in a top-level `<FleX>` element in
+`Documents\Amnesia\Main\main_settings.cfg`, shared across player profiles.
+To keep settings from an older build, move that element from `config/game.cfg`
+to `main_settings.cfg` once with Lux closed. Lux reads FleX settings only
+from `main_settings.cfg`. Missing or invalid attributes use their individual
+defaults. Lux saves the attributes in menu tab order.
 
 ```xml
-<FleX MaxParticles="16000" StaticFriction="0.4" DynamicFriction="0.4"
+<FleX Adhesion="0" Cohesion="0.025" Viscosity="0.1" SurfaceTension="0"
+      Gravity="-9.81" TimeScale="1" Radius="0.1"
+      StaticFriction="0" DynamicFriction="0.1" ParticleFriction="auto"
+      VorticityConfinement="0" RestDistanceRatio="0.65" CollisionDistanceRatio="0.5"
+      Iterations="4" Substeps="3" PlayerCollision="true" MaxParticles="100000"
       SurfaceRendering="true" ScreenSpaceReflections="true" Caustics="true"
-      GGX="true" SurfaceRoughness="0.18"
-      Turbidity="0.0" ScatteringColor="0.35 0.32 0.24"
-      Smoothing="1.0" AnisotropyScale="1.25" />
+      GGX="true" SurfaceRoughness="0.18" Turbidity="0"
+      Smoothing="1" AnisotropyScale="1.25" ScatteringColor="0.35 0.32 0.24" />
 ```
 
-`MaxParticles` sets the number of slots shared by fluid and rigid bodies in
-each physics world. For example, set it to `32000` to double the budget.
+**Physics** controls fluid behavior. Adhesion attracts fluid to solid surfaces,
+cohesion draws fluid particles together, viscosity resists flow and surface
+tension helps form droplets. **Gravity Y** sets FleX's vertical acceleration
+in m/s^2 (-50 to 50, default -9.81). Zero disables gravity for FleX. Newton
+gravity is unaffected. Time scale changes the simulated time per 60 Hz tick
+(0.01 to 2). Zero pauses FleX and releases any held FleX object. Paused
+objects still block interactions through their visible meshes. Newton and
+the rest of the game keep running.
+
+**Advanced** controls friction, vorticity confinement and particle spacing.
+Static and dynamic friction affect starting and continuing a slide against
+Newton geometry. Particle friction acts between FleX particles. Leaving it
+on **Auto** tracks 10% of dynamic friction (0.01 by default). Clear **Auto**
+to set a fixed value, including zero. All three accept finite, nonnegative
+values. Newton material settings are independent.
+
+Radius is the interaction distance in metres (0.02 to 0.5). The rest distance
+is 0.5 to 1 times the radius. Collision distance is 0.1 to 1 times the rest
+distance. The panel shows both distances in metres. At fixed ratios, halving
+the radius takes roughly eight times as many particles to fill the same volume.
+Coarse spacing may leave thin rigid meshes with too few samples.
+
+**Performance** sets the iterations per substep and substeps per tick (1 to 10
+each). Increasing either costs GPU time. Disabling **Player collision** lets
+FleX particles and rigid bodies pass through the player. NPCs, other colliders
+and grabbing remain available.
+
+All FleX particles in a physics world share the `MaxParticles` budget. Once
+the world has a solver or cached rigid samples, changing the particle limit,
+radius or either distance ratio shows a red notice on every tab. Reload the
+map after saving to use the new values. In worlds with only fluid and no
+cached rigid samples, **F7** also releases the solver so the next emission
+uses the saved settings. Other changes take effect on **Apply** without
+clearing the simulation.
+
 The solver reserves memory when the first body or fluid is created. Larger
 budgets use more GPU and host memory even when only a few particles are active.
 The engine accepts whole numbers from 1 to 5,592,405 to keep neighbor buffer
@@ -164,12 +220,6 @@ buffer. Only active particles are updated and drawn.
 
 At 100,000 slots, the surface mesh uses about 24 MiB each in host and GPU
 memory. Debug spheres alone use about 10 MiB each.
-
-Static friction resists the start of sliding. Dynamic friction slows a sliding
-body. Both accept finite, nonnegative numbers, including zero. They apply
-to FleX rigid bodies and fluid touching Newton collision
-geometry. Newton material properties and friction between FleX particles
-remain unchanged.
 
 ### Liquid rendering
 
@@ -243,10 +293,10 @@ bodies always use their original meshes.
 ### Engine integration
 
 - `iPhysicsWorld::EmitFlexFluid(center, velocity, side)` spawns a cubic lattice of
-  `side³` particles in world space at 0.065 m spacing. `ClearFlexParticles()`
+  `side³` particles at the active rest distance. `ClearFlexParticles()`
   releases the solver if no rigid bodies remain.
-- Each world update advances FleX after Newton, using the world gravity and
-  three solver substeps per tick. The first `GetFlexParticles()` after an update
+- Each unpaused FleX update runs after Newton with the configured time scale,
+  gravity and solver substeps. The first `GetFlexParticles()` after an update
   waits for the position readback. `GetFlexSurfaceParticles()` supplies cached
   render centers and three world-space semi-axes per fluid particle. Both
   queries exclude rigid samples. Rendering never advances the simulation.
@@ -269,5 +319,6 @@ MSBuild.exe HPL2\tests\FlexSmoke.vcxproj /t:Run /p:Configuration=Release /p:Plat
 The test covers surface readback, smoothing, anisotropy, live water shading
 settings, XML validation, mesh sampling, cache reuse, pivot transforms,
 throw velocity, spin, sliding friction, holder collision filtering, fluid and
-rigid collisions, removal during motion, clearing, restarting and capacity.
+rigid collisions, removal during motion, clearing, restarting, capacity,
+custom spacing, gravity, pause and resume, and player collision filtering.
 It requires no game assets or window.

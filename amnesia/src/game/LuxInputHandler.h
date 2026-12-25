@@ -66,6 +66,7 @@ typedef tLuxInputVec::iterator	tLuxInputVecIt;
 //----------------------------------------------
 
 class cLuxPlayer;
+class cLuxFlexMenu;
 
 //----------------------------------------------
 
@@ -126,6 +127,7 @@ public:
 
 private:
 	void UpdateGlobalInput();
+	void CloseFlexMenu();
 	bool UpdateGamepadUIInput();
 	
 	void UpdateGameInput();
@@ -162,6 +164,7 @@ private:
 	cInput *mpInput;
 
 	cLuxPlayer *mpPlayer;
+	cLuxFlexMenu* mpFlexMenu = NULL;
 
 	eLuxInputState mState;
 

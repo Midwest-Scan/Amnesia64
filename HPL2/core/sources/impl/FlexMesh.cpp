@@ -5,7 +5,6 @@
 #include "graphics/SubMesh.h"
 #include "graphics/VertexBuffer.h"
 #include "math/Math.h"
-#include "physics/PhysicsWorld.h"
 #include "scene/Node3D.h"
 #include <algorithm>
 #include <cmath>
@@ -13,7 +12,6 @@
 namespace hpl {
 	namespace {
 
-		constexpr float Spacing = iPhysicsWorld::FlexSpacing;
 		// Bound temporary storage and work independently of the number of
 		// occupied cells. A large, thin or intricately folded mesh can be sparse.
 		constexpr int MaxAxis = 128;
@@ -125,7 +123,7 @@ namespace hpl {
 			return weight > 0 || (weight == 0 && (a.y < b.y || (a.y == b.y && a.x < b.x)));
 		}
 
-		const char* Sample(const std::vector<cTriangle>& triangles, float expansion, int maxParticles,
+		const char* Sample(const std::vector<cTriangle>& triangles, float expansion, int maxParticles, float spacing,
 			std::vector<cVector3f>& out)
 		{
 			cVector3f lower = triangles.front().p[0], upper = lower;
@@ -141,10 +139,10 @@ namespace hpl {
 			for(int i = 0; i < 3; ++i)
 			{
 				const float extent = upper.v[i] - lower.v[i];
-				if(extent > MaxAxis * Spacing) return "mesh exceeds sampling grid";
-				n.v[i] = static_cast<int>(extent / Spacing + 0.5f);
+				if(extent > MaxAxis * spacing) return "mesh exceeds sampling grid";
+				n.v[i] = static_cast<int>(extent / spacing + 0.5f);
 				if(n.v[i] < 2) return "mesh too thin for particle spacing";
-				origin.v[i] = lower.v[i] + 0.5f * (extent - (n.v[i]-1) * Spacing);
+				origin.v[i] = lower.v[i] + 0.5f * (extent - (n.v[i]-1) * spacing);
 			}
 
 			// Rasterize each triangle into the columns it covers. Its depth
@@ -158,13 +156,13 @@ namespace hpl {
 				const double area = Edge(b, c, a.x, a.y);
 				if(area == 0) continue;
 				if(area < 0) std::swap(b, c);
-				const auto lo = (cMath::Vector3Min(a, cMath::Vector3Min(b,c)) - origin) / Spacing;
-				const auto hi = (cMath::Vector3Max(a, cMath::Vector3Max(b,c)) - origin) / Spacing;
+				const auto lo = (cMath::Vector3Min(a, cMath::Vector3Min(b,c)) - origin) / spacing;
+				const auto hi = (cMath::Vector3Max(a, cMath::Vector3Max(b,c)) - origin) / spacing;
 				for(int y = (std::max)(0, int(lo.y)); y < n.y && y <= std::ceil(hi.y); ++y)
 				for(int x = (std::max)(0, int(lo.x)); x < n.x && x <= std::ceil(hi.x); ++x)
 				{
 					if(++tests > MaxProjectionTests) return "mesh exceeds sampling work budget";
-					const double px = origin.x + x * Spacing, py = origin.y + y * Spacing;
+					const double px = origin.x + x * spacing, py = origin.y + y * spacing;
 					const double u = Edge(b,c,px,py), v = Edge(c,a,px,py), w = Edge(a,b,px,py);
 					if(Inside(u,b,c) && Inside(v,c,a) && Inside(w,a,b))
 						hits[y*n.x+x].push_back((u*a.z + v*b.z + w*c.z) / (u+v+w));
@@ -185,7 +183,7 @@ namespace hpl {
 				size_t i = 0;
 				for(int z = 0; z < n.z; ++z)
 				{
-					while(i < column.size() && column[i] <= origin.z + z*Spacing) ++i;
+					while(i < column.size() && column[i] <= origin.z + z*spacing) ++i;
 					if(i % 2 == 0) continue;
 					if(++count > maxParticles) return "mesh exceeds solver particle capacity";
 					solid[(z+1)*plane + (y+1)*row + x+1] = 1;
@@ -199,7 +197,7 @@ namespace hpl {
 			{
 				const int i = (z+1)*plane + (y+1)*row + x+1;
 				if(!solid[i]) continue;
-				cVector3f p = origin + cVector3f(float(x), float(y), float(z)) * Spacing;
+				cVector3f p = origin + cVector3f(float(x), float(y), float(z)) * spacing;
 				if(expansion != 0)
 				{
 					cVector3f normal{float(solid[i-1] - solid[i+1]), float(solid[i-row] - solid[i+row]),
@@ -232,7 +230,8 @@ namespace hpl {
 		if(!mesh) error = "missing mesh";
 		for(float s : scale.v)
 			if(!std::isfinite(s) || s <= 0) error = "expected finite, positive scale";
-		if(!std::isfinite(expansion) || std::abs(expansion) >= Spacing * 0.5f)
+		if(!std::isfinite(mfSpacing) || mfSpacing <= 0) error = "expected finite, positive particle spacing";
+		else if(!std::isfinite(expansion) || std::abs(expansion) >= mfSpacing * 0.5f)
 			error = "absolute ParticleExpansion must be less than half the particle spacing";
 		if(!error.empty()) return nullptr;
 
@@ -245,7 +244,7 @@ namespace hpl {
 		std::vector<cTriangle> triangles;
 		std::vector<cVector3f> particles;
 		if(const char* why = ReadGeometry(*mesh, scale, triangles)) error = why;
-		else if(const char* why = Sample(triangles, expansion, mlMaxParticles, particles)) error = why;
+		else if(const char* why = Sample(triangles, expansion, mlMaxParticles, mfSpacing, particles)) error = why;
 		if(!error.empty()) return nullptr;
 		return &mSamples.emplace(std::move(key), std::move(particles)).first->second;
 	}

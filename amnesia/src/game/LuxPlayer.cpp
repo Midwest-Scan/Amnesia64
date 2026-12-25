@@ -1438,6 +1438,7 @@ void cLuxPlayer::UpdateAvgSpeed(float afTimeStep)
 void cLuxPlayer::CreateCharacterBody(iPhysicsWorld *apPhysicsWorld)
 {
 	mpCharBody = apPhysicsWorld->CreateCharacterBody("Player",mvBodySize);
+	mpCharBody->SetFlexPlayer(true);
 	
 	//TODO: Use config here.
 	mpCharBody->SetCustomGravity(	gpBase->mpGameCfg->GetVector3f("Player_Body","GravityForce",0) );

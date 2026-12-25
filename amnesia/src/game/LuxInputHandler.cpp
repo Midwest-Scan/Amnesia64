@@ -18,6 +18,7 @@
  */
 
 #include "LuxInputHandler.h"
+#include "LuxFlexMenu.h"
 
 #include "LuxPlayer.h"
 #include "LuxPlayerState.h"
@@ -83,6 +84,7 @@ static cLuxAction gvLuxActions[] =
 	cLuxAction("FastForward",eLuxAction_FastForward,	false, eLuxActionCategory_System),
 	cLuxAction("EmitFlexFluid", eLuxAction_EmitFlexFluid, false, eLuxActionCategory_System),
 	cLuxAction("ClearFlexParticles", eLuxAction_ClearFlexParticles, false, eLuxActionCategory_System),
+	cLuxAction("FlexSettings", eLuxAction_FlexSettings, false, eLuxActionCategory_System),
 
 	cLuxAction("Inventory",eLuxAction_Inventory,	true, eLuxActionCategory_Misc),
 	cLuxAction("Journal",eLuxAction_Journal,		true, eLuxActionCategory_Misc),
@@ -194,6 +196,7 @@ static cLuxInput gvLuxInputs[] =
 	cLuxInput("Keyboard", eKey_F3, eLuxAction_FastForward),
 	cLuxInput("Keyboard", eKey_F6, eLuxAction_EmitFlexFluid),
 	cLuxInput("Keyboard", eKey_F7, eLuxAction_ClearFlexParticles),
+	cLuxInput("Keyboard", eKey_BackQuote, eLuxAction_FlexSettings),
 	
 	cLuxInput("Keyboard", eKey_Tab, eLuxAction_Inventory),
 	cLuxInput("Keyboard", eKey_J, eLuxAction_Journal),
@@ -354,7 +357,7 @@ cLuxInputHandler::cLuxInputHandler() : iLuxUpdateable("LuxInputHandler")
 
 cLuxInputHandler::~cLuxInputHandler()
 {
-
+	if(mpFlexMenu) hplDelete(mpFlexMenu);
 }
 
 //-----------------------------------------------------------------------
@@ -489,6 +492,44 @@ void cLuxInputHandler::OnStart()
 
 void cLuxInputHandler::Update(float afTimeStep)
 {
+	// Consume the toggle before forwarding keystrokes to either GUI set.
+	const bool toggle = mpInput->BecameTriggerd(eLuxAction_FlexSettings);
+	if(mpFlexMenu && mpFlexMenu->IsOpen())
+	{
+		const bool escape = mpInput->BecameTriggerd(eLuxAction_Exit);
+		if(!toggle && escape && mpFlexMenu->CancelPicker()) return;
+		if(!toggle && !escape && !mpFlexMenu->WantsClose())
+		{
+			UpdateGlobalInput();
+			if(!mpFlexMenu->WantsClose()) return;
+		}
+		CloseFlexMenu();
+		return;
+	}
+	if(toggle && mState != eLuxInputState_LoadScreen && mState != eLuxInputState_Null)
+	{
+		if(!mpFlexMenu) mpFlexMenu = hplNew(cLuxFlexMenu, ());
+		const bool captured = mState != eLuxInputState_MainMenu && mState != eLuxInputState_PreMenu &&
+			(mState != eLuxInputState_Debug || gpBase->mpConfigHandler->mbFullscreen);
+		if(mpFlexMenu->Open(captured))
+		{
+			// A release while the overlay has focus must not leave a held action latched.
+			if(mState == eLuxInputState_Game && mpPlayer->IsActive() && !mpPlayer->IsDead())
+			{
+				auto held = [this](int action) { return mpInput->IsTriggerd(action) || mpInput->WasTriggerd(action); };
+				if(held(eLuxAction_Interact)) mpPlayer->DoAction(eLuxPlayerAction_Interact, false);
+				if(held(eLuxAction_Attack)) mpPlayer->DoAction(eLuxPlayerAction_Attack, false);
+				if(held(eLuxAction_Ignite)) mpPlayer->DoAction(eLuxPlayerAction_Ignite, false);
+				if(held(eLuxAction_Lantern)) mpPlayer->DoAction(eLuxPlayerAction_Lantern, false);
+				if(held(eLuxAction_Run)) mpPlayer->Run(false);
+				if(held(eLuxAction_Jump)) mpPlayer->Jump(false);
+				if(held(eLuxAction_Crouch)) mpPlayer->Crouch(false);
+			}
+			mpInput->ResetActionsToCurrentState();
+		}
+		return;
+	}
+
 	///////////////////////////////////
 	// Update input for current state
 	UpdateGlobalInput();
@@ -518,9 +559,20 @@ void cLuxInputHandler::Update(float afTimeStep)
 
 //-----------------------------------------------------------------------
 
+void cLuxInputHandler::CloseFlexMenu()
+{
+	if(!mpFlexMenu || !mpFlexMenu->IsOpen()) return;
+	mpFlexMenu->Close();
+	mpInput->ResetActionsToCurrentState();
+	ResetSmoothMousePos();
+	mvLastAbsMousePos = mpInput->GetMouse()->GetAbsPosition();
+}
+
+//-----------------------------------------------------------------------
+
 void cLuxInputHandler::Reset()
 {
-
+	CloseFlexMenu();
 }
 
 //-----------------------------------------------------------------------
@@ -549,6 +601,7 @@ tWString cLuxInputHandler::GetInputName(const tString& asActionName)
 
 void cLuxInputHandler::ChangeState(eLuxInputState aState)
 {
+	CloseFlexMenu();
 	mState = aState;
 	
 
@@ -891,6 +944,15 @@ bool cLuxInputHandler::UpdateGamepadUIInput()
 		int lAction = vActionIDs[i];
 		int lInput = vInputIDs[i];
 
+		// Enter already commits a FleX text edit through SendKeyPress. Sending
+		// Primary as well opens the controller keyboard over the color picker.
+		if(lAction == eLuxAction_UIPrimary && mpFlexMenu && mpFlexMenu->IsOpen())
+		{
+			cGuiSet* set = pGui->GetFocusedSet();
+			iWidget* focused = set ? set->GetFocusedWidget() : NULL;
+			if(focused && focused->GetType() == eWidgetType_TextBox) continue;
+		}
+
 		if(mpInput->BecameTriggerd(lAction))
 		{
 			pGui->SendUIButtonPress((eUIButton)lInput);
@@ -982,8 +1044,13 @@ static void EmitFlexTestBlock(iPhysicsWorld* apWorld, cCamera* apCamera)
 	const cVector3f vEye = apCamera->GetPosition();
 	const cVector3f vForward = apCamera->GetForward();
 	const int lSide = 10;
-	// Include both outer particle radii and a little clearance.
-	const float fSize = (lSide + 0.1f) * iPhysicsWorld::FlexSpacing;
+	const cFlexSettings& settings = apWorld->GetFlexSettings();
+	// The outer particle centres span nine intervals. Leave a collision
+	// distance on both sides and a small margin for the overlap query.
+	const float fSize = (lSide - 1 + 0.1f) * settings.GetSpacing() + 2.0f * settings.GetCollisionDistance();
+	// The grid is world-aligned. Keep even its nearest corner in front of the camera.
+	const float fHalfDepth = 0.5f * fSize * (cMath::Abs(vForward.x) + cMath::Abs(vForward.y) + cMath::Abs(vForward.z));
+	const float fMinDistance = cMath::Max(0.55f, fHalfDepth + 0.1f);
 
 	// A ray prevents emitting through a thin wall. Also check the full block
 	// at the proposed position and pull it closer if a corner hits a prop.
@@ -995,18 +1062,21 @@ static void EmitFlexTestBlock(iPhysicsWorld* apWorld, cCamera* apCamera)
 			return apBody->IsActive() && apBody->GetCollide() && apBody->GetCollideFlags() && !apBody->IsCharacter();
 		}
 	} ray;
-	float fDistance = 1.1f;
+	float fDistance = cMath::Max(1.1f, fMinDistance + 0.25f);
 	ray.Reset();
 	apWorld->CastRay(&ray, vEye, vEye + vForward * fDistance, true, true, false, true);
-	if(ray.mpClosestBody) fDistance = ray.mfClosestDist - fSize * 0.5f;
+	if(ray.mpClosestBody) fDistance = ray.mfClosestDist - fHalfDepth;
 
+	// Match the solver's player filter without skipping other characters.
+	iCharacterBody* pPlayerBody = gpBase->mpPlayer->GetCharacterBody();
+	iPhysicsBody* pSkipBody = !settings.mbPlayerCollision && pPlayerBody ? pPlayerBody->GetCurrentBody() : NULL;
 	iCollideShape* pVolume = apWorld->CreateBoxShape(cVector3f(fSize), NULL);
-	while(fDistance >= 0.55f && apWorld->CheckShapeWorldCollision(NULL, pVolume,
-			cMath::MatrixTranslate(vEye + vForward * fDistance)))
+	while(fDistance >= fMinDistance && apWorld->CheckShapeWorldCollision(NULL, pVolume,
+			cMath::MatrixTranslate(vEye + vForward * fDistance), pSkipBody))
 		fDistance -= 0.1f;
 	apWorld->DestroyShape(pVolume);
 
-	if(fDistance < 0.55f)
+	if(fDistance < fMinDistance)
 		gpBase->mpMessageHandler->SetMessage(_W("FleX needs more space. Aim away from the obstruction."), 2.0f);
 	else if(!apWorld->EmitFlexFluid(vEye + vForward * fDistance, vForward * 3.8f, lSide))
 		gpBase->mpMessageHandler->SetMessage(_W("FleX could not emit fluid. Check the log or press F7 to clear."), 3.0f);
@@ -1486,6 +1556,7 @@ void cLuxInputHandler::UpdateLoadScreenInput()
 
 bool cLuxInputHandler::CurrentStateSendsInputToGui()
 {
+	if(mpFlexMenu && mpFlexMenu->IsOpen()) return true;
 	switch(mState)
 	{
 	case eLuxInputState_Inventory:

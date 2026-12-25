@@ -25,6 +25,13 @@ namespace hpl {
 
 	bool cFlexAsset::Parse(cXmlElement* root, tString& error)
 	{
+		// The editor has no solver. Reject only expansions that cannot fit any
+		// valid spacing. Loading the map checks against the actual spacing.
+		return Parse(root, error, cFlexSettings::MaxRadius);
+	}
+
+	bool cFlexAsset::Parse(cXmlElement* root, tString& error, float spacing)
+	{
 		*this = cFlexAsset();
 		error.clear();
 		cXmlElement* vars = root ? root->GetFirstElement("UserDefinedVariables") : nullptr;
@@ -43,7 +50,7 @@ namespace hpl {
 		else if(!ReadFlexNumber(rigid, "Stiffness", mfStiffness) || mfStiffness <= 0 || mfStiffness > 1)
 			error = "Stiffness must be greater than zero and at most one";
 		else if(!ReadFlexNumber(rigid, "ParticleExpansion", mfExpansion)
-			|| std::abs(mfExpansion) >= iPhysicsWorld::FlexSpacing * 0.5f)
+			|| !std::isfinite(spacing) || std::abs(mfExpansion) >= spacing * 0.5f)
 			error = "ParticleExpansion magnitude must be less than half the particle spacing in metres";
 		else
 		{
@@ -74,8 +81,9 @@ namespace hpl {
 				name.c_str(), filename.c_str(), asset.msMesh.c_str(), reason.c_str());
 			return nullptr;
 		};
-		if(!asset.Parse(root, error)) return reject(error);
-		if(!world->GetPhysicsWorld()) return reject("Missing physics world");
+		auto* physics = world->GetPhysicsWorld();
+		if(!physics) return reject("Missing physics world");
+		if(!asset.Parse(root, error, physics->GetFlexSettings().GetSpacing())) return reject(error);
 
 		if(cString::GetFilePath(asset.msMesh).empty())
 			asset.msMesh = cString::SetFilePath(asset.msMesh, cString::To8Char(cString::GetFilePathW(fullPath)));
@@ -83,7 +91,7 @@ namespace hpl {
 		cMesh* mesh = manager->CreateMesh(asset.msMesh);
 		if(!mesh) return reject("Cannot load mesh");
 
-		cMeshEntity* entity = world->GetPhysicsWorld()->CreateFlexRigid(name, mesh,
+		cMeshEntity* entity = physics->CreateFlexRigid(name, mesh,
 			transform, scale, asset.mfMass, asset.mfStiffness, asset.mfExpansion, error, asset.mbGrabbable);
 		if(!entity)
 		{

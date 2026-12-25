@@ -131,7 +131,7 @@ namespace flex {
 			ReleaseMeshes();
 		}
 
-		bool Init()
+		bool Init(const cFlexSettings& settings)
 		{
 			NvFlexSolverDesc desc;
 			mpApi->SetSolverDescDefaults(&desc);
@@ -142,17 +142,14 @@ namespace flex {
 			if(!mpSolver || !mReadback.Reserve(*mpApi, mlMaxParticles)) return false;
 
 			// In metres. Leave numPlanes zero: even the floor comes from Newton.
-			mParams.numIterations = 4;
-			mParams.radius = 0.1f;
-			mParams.fluidRestDistance = mParams.solidRestDistance = iPhysicsWorld::FlexSpacing;
-			mParams.collisionDistance = 0.5f * mParams.fluidRestDistance;
+			mParams.radius = settings.mfRadius;
+			mParams.fluidRestDistance = mParams.solidRestDistance = settings.GetSpacing();
+			mParams.collisionDistance = settings.GetCollisionDistance();
 			mParams.shapeCollisionMargin = 0.5f * mParams.collisionDistance;
 			mParams.maxSpeed = 15;
 			mParams.maxAcceleration = 100;
 			mParams.buoyancy = 1;
 			mParams.solidPressure = 1;
-			mParams.cohesion = 0.025f;
-			mParams.viscosity = 0.1f;
 			// Fractions of the solver radius. Keep thin sheets connected and
 			// limit the screen footprint of particles with distant neighbors.
 			mParams.anisotropyMin = 0.35f;
@@ -173,7 +170,7 @@ namespace flex {
 			}
 			const int count = side * side * side;
 
-			const float spacing = iPhysicsWorld::FlexSpacing;
+			const float spacing = mParams.fluidRestDistance;
 			// Match the rigid bodies' kg units at a reference density of 1000 kg/m^3.
 			const float invMass = 1.0f / (1000.0f * spacing * spacing * spacing);
 			const cVector3f origin = center - cVector3f(0.5f * (side - 1) * spacing);
@@ -346,18 +343,34 @@ namespace flex {
 
 		bool Update(iPhysicsWorld& world, float dt) override
 		{
+			const auto& settings = world.GetFlexSettings();
+			dt *= settings.mfTimeScale;
+			// Newton keeps moving during a FleX pause. Do not integrate a zero step
+			// or infer velocities from all the motion that occurred while paused.
+			if(dt <= 0)
+			{
+				mbWasPaused = true;
+				return true;
+			}
 			if(mvParticles.empty() && !HasRigids()) return true;
 			if(mbRigidsDirty && !SyncRigids()) return false;
 			if(!SyncBodies(world)) return false;
 			mpApi->SetActiveCount(mpSolver, mlRigidParticles + static_cast<int>(mvParticles.size()));
-			const cVector3f gravity = world.GetGravity();
+			mbWasPaused = false;
+			const cVector3f gravity = world.GetFlexGravity();
 			for(int i = 0; i < 3; ++i) mParams.gravity[i] = gravity.v[i];
-			const auto& settings = world.GetFlexSettings();
+			mParams.numIterations = settings.mlIterations;
 			mParams.staticFriction = settings.mfStaticFriction;
 			mParams.dynamicFriction = settings.mfDynamicFriction;
+			mParams.particleFriction = settings.GetParticleFriction();
+			mParams.adhesion = settings.mfAdhesion;
+			mParams.cohesion = settings.mfCohesion;
+			mParams.viscosity = settings.mfViscosity;
+			mParams.surfaceTension = settings.mfSurfaceTension;
+			mParams.vorticityConfinement = settings.mfVorticityConfinement;
 			PrepareSurface(settings);
 			mpApi->SetParams(mpSolver, &mParams);
-			mpApi->UpdateSolver(mpSolver, dt, 3, false);
+			mpApi->UpdateSolver(mpSolver, dt, settings.mlSubsteps, false);
 
 			// Only poses are needed every physics tick. Fluid readback can
 			// wait until the next rendered frame.
@@ -407,7 +420,7 @@ namespace flex {
 
 			// Particles emitted since the last solver update have only raw
 			// positions. Also use spheres when native anisotropy is unavailable.
-			constexpr float r = 0.85f * iPhysicsWorld::FlexSpacing;
+			const float r = 0.85f * mParams.fluidRestDistance;
 			const int first = mlSurfacePending ? 0 : static_cast<int>(mvSurface.size());
 			mvSurface.resize(raw.size());
 			for(int i = first; i < static_cast<int>(raw.size()); ++i)
@@ -672,7 +685,9 @@ namespace flex {
 			{
 				iPhysicsBody* body = it.Next();
 				// Sleeping bodies still collide. Inactive bodies and triggers do not.
-				if(!body->IsActive() || !body->GetCollide() || !body->GetCollideFlags())
+				if(!body->IsActive() || !body->GetCollide() || !body->GetCollideFlags() ||
+				   (!world.GetFlexSettings().mbPlayerCollision && body->GetCharacterBody() &&
+				    body->GetCharacterBody()->IsFlexPlayer()))
 				{
 					ForgetBody(body);
 					continue;
@@ -699,6 +714,7 @@ namespace flex {
 						s.previous.position.y += correction.y;
 						s.previous.position.z += correction.z;
 						if(moved) s.current = cPose(cMath::MatrixMul(entry.transform, s.offset));
+						if(mbWasPaused) s.previous = s.current;
 					}
 					mbDirty = true;
 				}
@@ -770,19 +786,21 @@ namespace flex {
 		std::unordered_map<iPhysicsBody*, cBody> mBodies;
 		std::vector<NvFlexTriangleMeshId> mvRetired;
 		bool mbDirty = false;
+		bool mbWasPaused = false;
 		cUploadArray<NvFlexCollisionGeometry> mGeometry;
 		cUploadArray<cFloat4> mPositions, mRotations, mPreviousPositions, mPreviousRotations;
 		cUploadArray<int> mFlags;
 	};
 }
 
-	std::unique_ptr<iFlexWorld> iFlexWorld::Create(int maxParticles)
+	std::unique_ptr<iFlexWorld> iFlexWorld::Create(const cFlexSettings& settings)
 	{
-		if(maxParticles < 1 || maxParticles > cFlexSettings::ParticleLimit) return nullptr;
+		if(!settings.IsValid()) return nullptr;
+		const int maxParticles = settings.mlMaxParticles;
 		auto runtime = flex::cRuntime::Acquire();
 		if(!runtime) return nullptr;
 		auto solver = std::make_unique<flex::cWorldSolver>(runtime, maxParticles);
-		if(!solver->Init())
+		if(!solver->Init(settings))
 		{
 			Warning("FleX solver creation failed for %d particles.\n", maxParticles);
 			return nullptr;
@@ -794,7 +812,7 @@ namespace flex {
 #else
 
 namespace hpl {
-	std::unique_ptr<iFlexWorld> iFlexWorld::Create(int)
+	std::unique_ptr<iFlexWorld> iFlexWorld::Create(const cFlexSettings&)
 	{
 		Warning("FleX unavailable. Run HPL2/dependencies/Setup-FleX.ps1 and rebuild x64.\n");
 		return nullptr;

@@ -15,13 +15,14 @@ namespace hpl {
 	class cFlexMeshCache
 	{
 	public:
-		explicit cFlexMeshCache(int maxParticles) : mlMaxParticles(maxParticles) {}
+		cFlexMeshCache(int maxParticles, float spacing) : mlMaxParticles(maxParticles), mfSpacing(spacing) {}
 		const std::vector<cVector3f>* Get(cMesh* mesh, const cVector3f& scale,
 			float expansion, tString& error);
 		size_t Size() const { return mSamples.size(); }
 
 	private:
 		const int mlMaxParticles;
+		const float mfSpacing;
 		using tKey = std::tuple<tWString, cVector3f, float>;
 		std::map<tKey, std::vector<cVector3f>> mSamples;
 	};

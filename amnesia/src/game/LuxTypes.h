@@ -426,6 +426,7 @@ enum eLuxAction
 	eLuxAction_ZoomOut,
 	eLuxAction_EmitFlexFluid,
 	eLuxAction_ClearFlexParticles,
+	eLuxAction_FlexSettings,
 	
 
 	eLuxAction_LastEnum

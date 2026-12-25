@@ -18,6 +18,7 @@
  */
 
 #include "physics/PhysicsWorld.h"
+#include "physics/Physics.h"
 #include "impl/FlexWorld.h"
 #include "impl/FlexMesh.h"
 
@@ -47,7 +48,7 @@ namespace hpl {
 	class cFlexBindings
 	{
 	public:
-		explicit cFlexBindings(int maxParticles) : cache(maxParticles) {}
+		explicit cFlexBindings(const cFlexSettings& settings) : cache(settings.mlMaxParticles, settings.GetSpacing()) {}
 
 		struct cInstance
 		{
@@ -216,15 +217,8 @@ namespace hpl {
 
 	bool iPhysicsWorld::SetFlexSettings(const cFlexSettings& settings)
 	{
-		if(settings.mlMaxParticles < 1 || settings.mlMaxParticles > cFlexSettings::ParticleLimit ||
-			!std::isfinite(settings.mfStaticFriction) || settings.mfStaticFriction < 0 ||
-			!std::isfinite(settings.mfDynamicFriction) || settings.mfDynamicFriction < 0 ||
-			!(settings.mfSurfaceRoughness >= 0 && settings.mfSurfaceRoughness <= 1) ||
-			!std::isfinite(settings.mfTurbidity) || settings.mfTurbidity < 0 ||
-			!cFlexSettings::IsValidScatteringColor(settings.mvScatteringColor) ||
-			!(settings.mfSmoothing >= 0 && settings.mfSmoothing <= 1) ||
-			!std::isfinite(settings.mfAnisotropyScale) || settings.mfAnisotropyScale < 0) return false;
-		if((mpFlex || mpFlexBindings) && settings.mlMaxParticles != mFlexSettings.mlMaxParticles)
+		if(!settings.IsValid()) return false;
+		if(IsFlexAllocationLocked() && !settings.HasSameAllocation(mFlexSettings))
 			return false;
 		mFlexSettings = settings;
 		return true;
@@ -236,14 +230,24 @@ namespace hpl {
 		if(alSide <= 0 || alSide > mFlexSettings.mlMaxParticles / alSide / alSide) return false;
 		for(int i = 0; i < 3; ++i)
 			if(!std::isfinite(avCenter.v[i]) || !std::isfinite(avVelocity.v[i])) return false;
-		if(!mpFlex) mpFlex = iFlexWorld::Create(mFlexSettings.mlMaxParticles);
+		if(!mpFlex) mpFlex = iFlexWorld::Create(mFlexSettings);
 		return mpFlex && mpFlex->Emit(avCenter, avVelocity, alSide);
 	}
 
 	void iPhysicsWorld::ClearFlexParticles()
 	{
-		if(mpFlex && mpFlex->HasRigids()) mpFlex->ClearFluid();
-		else mpFlex.reset();
+		if(!mpFlex) return;
+		if(mpFlex->HasRigids())
+		{
+			mpFlex->ClearFluid();
+			return;
+		}
+
+		mpFlex.reset();
+		// A fluid-only world can use the saved allocation on its next emission.
+		// Cached rigid samples still require the original spacing and capacity.
+		if(!mpFlexBindings && mpWorld && mpWorld->GetPhysics())
+			mFlexSettings.CopyAllocationFrom(mpWorld->GetPhysics()->GetFlexSettings());
 	}
 
 	cMeshEntity* iPhysicsWorld::CreateFlexRigid(const tString& name, cMesh* mesh, const cMatrixf& transform,
@@ -254,10 +258,10 @@ namespace hpl {
 			error = "missing scene";
 			return nullptr;
 		}
-		if(!mpFlexBindings) mpFlexBindings = std::make_unique<cFlexBindings>(mFlexSettings.mlMaxParticles);
+		if(!mpFlexBindings) mpFlexBindings = std::make_unique<cFlexBindings>(mFlexSettings);
 		const auto* samples = mpFlexBindings->cache.Get(mesh, scale, expansion, error);
 		if(!samples) return nullptr;
-		if(!mpFlex) mpFlex = iFlexWorld::Create(mFlexSettings.mlMaxParticles);
+		if(!mpFlex) mpFlex = iFlexWorld::Create(mFlexSettings);
 		if(!mpFlex)
 		{
 			error = "FleX solver unavailable";
@@ -313,7 +317,8 @@ namespace hpl {
 					sub->GetVertexBuffer(), nullptr, &t, nullptr, false) && t < 1)
 				{
 					distance *= t;
-					hit = entry.second.grabbable ? entry.second.handle : -1;
+					// A paused mesh still obscures interactable objects behind it.
+					hit = entry.second.grabbable && mFlexSettings.mfTimeScale > 0 ? entry.second.handle : -1;
 				}
 			}
 		}

@@ -22,6 +22,7 @@
 
 #include "math/MathTypes.h"
 #include <climits>
+#include <cmath>
 
 namespace hpl {
 
@@ -29,14 +30,37 @@ namespace hpl {
 
 	struct cFlexSettings
 	{
-		static constexpr int DefaultMaxParticles = 16000;
+		static constexpr int DefaultMaxParticles = 100000;
 		static constexpr int MaxNeighborsPerParticle = 96;
 		// Keep the neighbor index buffer's byte count within a signed 32-bit size.
 		static constexpr int ParticleLimit = INT_MAX / (MaxNeighborsPerParticle * sizeof(int));
 
+		// Limits for the in-game controls. Distances are metres, gravity is m/s^2.
+		static constexpr float MinRadius = 0.02f, MaxRadius = 0.5f;
+		static constexpr float MinRestDistanceRatio = 0.5f, MinCollisionDistanceRatio = 0.1f;
+		static constexpr float MaxAdhesion = 1, MaxCohesion = 1, MaxViscosity = 100;
+		static constexpr float MaxSurfaceTension = 1, MaxVorticityConfinement = 200;
+		static constexpr float MaxGravity = 50, MinTimeScale = 0.01f, MaxTimeScale = 2;
+		static constexpr int MaxIterations = 10, MaxSubsteps = 10;
+
 		int mlMaxParticles = DefaultMaxParticles;
-		float mfStaticFriction = 0.4f;
-		float mfDynamicFriction = 0.4f;
+		float mfRadius = 0.1f;
+		float mfRestDistanceRatio = 0.65f;
+		float mfCollisionDistanceRatio = 0.5f;
+		float mfStaticFriction = 0;
+		float mfDynamicFriction = 0.1f;
+		bool mbAutoParticleFriction = true;
+		float mfParticleFriction = 0.01f;
+		float mfAdhesion = 0;
+		float mfCohesion = 0.025f;
+		float mfViscosity = 0.1f;
+		float mfSurfaceTension = 0;
+		float mfVorticityConfinement = 0;
+		float mfGravity = -9.81f;
+		float mfTimeScale = 1;
+		int mlIterations = 4;
+		int mlSubsteps = 3;
+		bool mbPlayerCollision = true;
 		bool mbSurfaceRendering = true;
 		bool mbScreenSpaceReflections = true;
 		bool mbCaustics = true;
@@ -48,11 +72,59 @@ namespace hpl {
 		float mfSmoothing = 1.0f;
 		float mfAnisotropyScale = 1.25f;
 
+		float GetParticleFriction() const { return mbAutoParticleFriction ? 0.1f * mfDynamicFriction : mfParticleFriction; }
+		float GetSpacing() const { return mfRadius * mfRestDistanceRatio; }
+		float GetCollisionDistance() const { return GetSpacing() * mfCollisionDistanceRatio; }
+
+		// Solver storage, sampled rigid meshes and existing fluid share this scale.
+		bool HasSameAllocation(const cFlexSettings& other) const
+		{
+			return mlMaxParticles == other.mlMaxParticles && mfRadius == other.mfRadius &&
+				mfRestDistanceRatio == other.mfRestDistanceRatio && mfCollisionDistanceRatio == other.mfCollisionDistanceRatio;
+		}
+
+		void CopyAllocationFrom(const cFlexSettings& other)
+		{
+			mlMaxParticles = other.mlMaxParticles;
+			mfRadius = other.mfRadius;
+			mfRestDistanceRatio = other.mfRestDistanceRatio;
+			mfCollisionDistanceRatio = other.mfCollisionDistanceRatio;
+		}
+
+		static bool IsValidTimeScale(float scale)
+		{
+			return scale == 0 || (scale >= MinTimeScale && scale <= MaxTimeScale);
+		}
+
 		static bool IsValidScatteringColor(const cVector3f& color)
 		{
 			for(float channel : color.v)
 				if(!(channel >= 0 && channel <= 1)) return false;
 			return true;
+		}
+
+		bool IsValid() const
+		{
+			return mlMaxParticles >= 1 && mlMaxParticles <= ParticleLimit &&
+				mfRadius >= MinRadius && mfRadius <= MaxRadius &&
+				mfRestDistanceRatio >= MinRestDistanceRatio && mfRestDistanceRatio <= 1 &&
+				mfCollisionDistanceRatio >= MinCollisionDistanceRatio && mfCollisionDistanceRatio <= 1 &&
+				mfAdhesion >= 0 && mfAdhesion <= MaxAdhesion &&
+				mfCohesion >= 0 && mfCohesion <= MaxCohesion &&
+				mfViscosity >= 0 && mfViscosity <= MaxViscosity &&
+				mfSurfaceTension >= 0 && mfSurfaceTension <= MaxSurfaceTension &&
+				mfVorticityConfinement >= 0 && mfVorticityConfinement <= MaxVorticityConfinement &&
+				mfGravity >= -MaxGravity && mfGravity <= MaxGravity && IsValidTimeScale(mfTimeScale) &&
+				mlIterations >= 1 && mlIterations <= MaxIterations &&
+				mlSubsteps >= 1 && mlSubsteps <= MaxSubsteps &&
+				std::isfinite(mfParticleFriction) && mfParticleFriction >= 0 &&
+				std::isfinite(mfStaticFriction) && mfStaticFriction >= 0 &&
+				std::isfinite(mfDynamicFriction) && mfDynamicFriction >= 0 &&
+				mfSurfaceRoughness >= 0 && mfSurfaceRoughness <= 1 &&
+				std::isfinite(mfTurbidity) && mfTurbidity >= 0 &&
+				IsValidScatteringColor(mvScatteringColor) &&
+				mfSmoothing >= 0 && mfSmoothing <= 1 &&
+				std::isfinite(mfAnisotropyScale) && mfAnisotropyScale >= 0;
 		}
 	};
 

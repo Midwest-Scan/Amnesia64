@@ -51,6 +51,7 @@ namespace hpl {
 		void SetFileLocation(const tWString& asFile){ msFile = asFile;}
 		const tWString& GetFileLocation(){ return msFile;}
 		
+		void RemoveAttribute(const tString& asLevel, const tString& asName);
 		void SetString(const tString& asLevel, const tString& asName, const tString& asVal);
 		void SetInt(const tString& asLevel, const tString& asName, int alVal);
 		void SetFloat(const tString& asLevel, const tString& asName, float afVal);

@@ -91,9 +91,17 @@ static iPhysicsWorld* GetGrabWorld()
 	return map ? map->GetPhysicsWorld() : nullptr;
 }
 
-void cLuxPlayerState_InteractGrab::BeginFlexGrab(int alHandle, const cVector3f& avHitPosition)
+// A paused solver must not accumulate grab corrections or a deferred throw.
+// Leaving the state still uses GetGrabWorld() to clear the holder's collision filter.
+static iPhysicsWorld* GetRunningFlexWorld()
 {
 	iPhysicsWorld* world = GetGrabWorld();
+	return world && world->GetFlexSettings().mfTimeScale > 0 ? world : nullptr;
+}
+
+void cLuxPlayerState_InteractGrab::BeginFlexGrab(int alHandle, const cVector3f& avHitPosition)
+{
+	iPhysicsWorld* world = GetRunningFlexWorld();
 	if(!world || alHandle <= 0 || !world->GetFlexRigidMotion(alHandle, mFlexMotion) ||
 		!world->SetHeldFlexRigid(alHandle, mpPlayer->GetCharacterBody())) return;
 	if(!world->SetFlexRigidVelocity(alHandle, 0, 0))
@@ -335,11 +343,19 @@ void cLuxPlayerState_InteractGrab::PostUpdate(float afTimeStep)
 	/////////////////////////////////////
 	// Init
 	if(afTimeStep <= 0) return;
-	iPhysicsWorld* pPhysicsWorld = GetGrabWorld();
-	if(mlFlexHandle && (!pPhysicsWorld || !pPhysicsWorld->GetFlexRigidMotion(mlFlexHandle, mFlexMotion)))
+	iPhysicsWorld* pPhysicsWorld = nullptr;
+	if(mlFlexHandle)
 	{
-		mpPlayer->ChangeState(mPreviousState);
-		return;
+		pPhysicsWorld = GetRunningFlexWorld();
+		if(!pPhysicsWorld || !pPhysicsWorld->GetFlexRigidMotion(mlFlexHandle, mFlexMotion))
+		{
+			mpPlayer->ChangeState(mPreviousState);
+			return;
+		}
+
+		// FleX reports linear and angular velocities per simulated second.
+		// Use the same clock for both PID derivatives and velocity integration.
+		afTimeStep *= pPhysicsWorld->GetFlexSettings().mfTimeScale;
 	}
 
 	cCamera *pCam = mpPlayer->GetCamera();
@@ -393,7 +409,7 @@ void cLuxPlayerState_InteractGrab::PostUpdate(float afTimeStep)
 		// Integrate the PID accelerations for the next FleX step. Gravity is
 		// solver-wide, so compensate only the held body's velocity.
 		cVector3f linear = mFlexMotion.mvLinearVelocity +
-			(vForce / mfMassSum - pPhysicsWorld->GetGravity()) * afTimeStep;
+			(vForce / mfMassSum - pPhysicsWorld->GetFlexGravity()) * afTimeStep;
 		// Bound the correction on sudden camera turns and when pushing into walls.
 		linear = cMath::Vector3MaxLength(linear, 1.5f * mfMaxLeaveLinearSpeed);
 
@@ -401,6 +417,9 @@ void cLuxPlayerState_InteractGrab::PostUpdate(float afTimeStep)
 		if(mpGrabData->mbUseRotation)
 		{
 			cVector3f accel = GetAngularAcceleration(bodyTransform, mtxGoal, angular, afTimeStep);
+			// This feedback loop still runs once per game tick. At 2x speed the
+			// original gains amplify alternating errors, even with extra substeps.
+			accel = accel / cMath::Max(1.0f, pPhysicsWorld->GetFlexSettings().mfTimeScale);
 			float torque = cMath::MatrixMul3x3(mFlexMotion.mtxInertia, accel).Length() * mpGrabData->mfGrabMassMul;
 			if(torque > mfMaxTorque) accel = accel * (mfMaxTorque / torque);
 			angular += accel * (afTimeStep * mpGrabData->mfTorqueMul);
@@ -473,7 +492,7 @@ bool cLuxPlayerState_InteractGrab::OnDoAction(eLuxPlayerAction aAction,bool abPr
 			//Limit the body speed
 			if(mlFlexHandle)
 			{
-				iPhysicsWorld* world = GetGrabWorld();
+				iPhysicsWorld* world = GetRunningFlexWorld();
 				if(world && world->GetFlexRigidMotion(mlFlexHandle, mFlexMotion))
 					world->SetFlexRigidVelocity(mlFlexHandle,
 						cMath::Vector3MaxLength(mFlexMotion.mvLinearVelocity, mfMaxLeaveLinearSpeed),
@@ -509,8 +528,8 @@ bool cLuxPlayerState_InteractGrab::OnDoAction(eLuxPlayerAction aAction,bool abPr
 			const cVector3f impulse = mpPlayer->GetCamera()->GetForward() * mpGrabData->mfGrabThrowImpulse;
 			if(mlFlexHandle)
 			{
-				// NewtonBodyAddImpulse takes a change in velocity at the center of mass.
-				if(iPhysicsWorld* world = GetGrabWorld()) world->SetFlexRigidVelocity(mlFlexHandle, impulse, 0);
+				// Throw speed is already in metres per simulated second.
+				if(iPhysicsWorld* world = GetRunningFlexWorld()) world->SetFlexRigidVelocity(mlFlexHandle, impulse, 0);
 			}
 			else
 			{
