@@ -1,46 +1,46 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "LuxFlexMenu.h"
-#include "LuxFlexConfig.h"
-#include "LuxConfigHandler.h"
-#include "LuxMap.h"
-#include "LuxMapHandler.h"
-#include "gui/GuiPopUpColorPicker.h"
+#include "hpl.h"
+#include "gui/FlexSettingsPanel.h"
+#include "resources/FlexConfig.h"
 
 #include <locale>
 #include <sstream>
 
-cLuxFlexMenu::~cLuxFlexMenu()
+using namespace hpl;
+
+cFlexSettingsPanel::cFlexSettingsPanel(cEngine* engine, cConfigFile* config, bool editor)
+	: mpEngine(engine), mpConfig(config), mbEditor(editor)
 {
-	Close();
-	if(mpViewport) gpBase->mpEngine->GetScene()->DestroyViewport(mpViewport);
-	if(mpSet) gpBase->mpEngine->GetGui()->DestroySet(mpSet);
 }
 
-bool cLuxFlexMenu::Open(bool releaseMouse)
+cFlexSettingsPanel::~cFlexSettingsPanel()
+{
+	Close();
+	if(mpViewport) mpEngine->GetScene()->DestroyViewport(mpViewport);
+	if(mpSet) mpEngine->GetGui()->DestroySet(mpSet);
+}
+
+bool cFlexSettingsPanel::Open(iPhysicsWorld* world)
 {
 	if(!mpSet && !Create()) return false;
 
-	cGui* gui = gpBase->mpEngine->GetGui();
+	cGui* gui = mpEngine->GetGui();
 	mpPreviousFocus = gui->GetFocusedSet();
 	mbClose = false;
-	mbReleaseMouse = releaseMouse;
-	Populate(gpBase->mpEngine->GetPhysics()->GetFlexSettings());
+	mpWorld = world;
+	const cFlexSettings latest = FlexConfig::ReadLatest(mpConfig);
+	if(mbEditor) mpEngine->GetPhysics()->SetFlexSettings(latest);
+	Populate(latest);
 	ShowStatus(_W("Apply saves all tabs. Esc closes without applying edits."));
 	mpViewport->SetActive(true);
 	mpViewport->SetVisible(true);
 	mpSet->SetActive(true);
 	gui->SetFocus(mpSet);
-	if(mbReleaseMouse)
-	{
-		auto* input = gpBase->mpEngine->GetInput()->GetLowLevel();
-		if(!gpBase->mpConfigHandler->mbFullscreen) input->LockInput(false);
-		input->RelativeMouse(false);
-	}
 	return true;
 }
 
-void cLuxFlexMenu::Close()
+void cFlexSettingsPanel::Close()
 {
 	if(!IsOpen()) return;
 	// Popups normally finish closing during the next GUI update. Inactive sets skip it.
@@ -55,19 +55,14 @@ void cLuxFlexMenu::Close()
 	mpSet->SetActive(false);
 	mpViewport->SetVisible(false);
 	mpViewport->SetActive(false);
-	if(mpSet->HasFocus()) gpBase->mpEngine->GetGui()->SetFocus(mpPreviousFocus);
+	if(mpSet->HasFocus()) mpEngine->GetGui()->SetFocus(mpPreviousFocus);
 	mpPreviousFocus = NULL;
-	if(mbReleaseMouse)
-	{
-		auto* input = gpBase->mpEngine->GetInput()->GetLowLevel();
-		if(!gpBase->mpConfigHandler->mbFullscreen) input->LockInput(true);
-		input->RelativeMouse(true);
-	}
+	mpWorld = NULL;
 }
 
-bool cLuxFlexMenu::Create()
+bool cFlexSettingsPanel::Create()
 {
-	cGui* gui = gpBase->mpEngine->GetGui();
+	cGui* gui = mpEngine->GetGui();
 	// Use the debug toolbar's skin and pixel coordinates even when LoadDebugMenu is off.
 	cGuiSkin* skin = gui->CreateSkin("gui_default.skin");
 	if(!skin)
@@ -79,7 +74,7 @@ bool cLuxFlexMenu::Create()
 	// A separate viewport also works over the inventory, journal and main menu.
 	mpSet = gui->CreateSet("FlexSettings",skin);
 	mpSet->SetDrawMouse(true);
-	mpViewport = gpBase->mpEngine->GetScene()->CreateViewport();
+	mpViewport = mpEngine->GetScene()->CreateViewport();
 	mpViewport->AddGuiSet(mpSet);
 
 	const cVector2f size(568,340);
@@ -173,6 +168,7 @@ bool cLuxFlexMenu::Create()
 	mpCapacity = row(budget,17,_W("Particle limit"),"MaxParticles",
 		_W("Slots reserved for FleX particles (1-") + cString::ToStringW(cFlexSettings::ParticleLimit) + _W(")."));
 	mpCapacityNote = note(budget,47,_W(""));
+	mpCapacityNote->SetVisible(!mbEditor);
 	note(budget,110,_W("All FleX particles share this limit."));
 	note(budget,132,_W("Higher limits reserve more memory."));
 
@@ -231,16 +227,10 @@ bool cLuxFlexMenu::Create()
 
 static tWString FormatValue(float value)
 {
-	return cString::To16Char(LuxFlexConfig::FormatFloat(value));
+	return cString::To16Char(FlexConfig::FormatFloat(value));
 }
 
-static iPhysicsWorld* CurrentPhysicsWorld()
-{
-	cLuxMap* map = gpBase->mpMapHandler->GetCurrentMap();
-	return map ? map->GetPhysicsWorld() : NULL;
-}
-
-void cLuxFlexMenu::Populate(const cFlexSettings& s)
+void cFlexSettingsPanel::Populate(const cFlexSettings& s)
 {
 	mpAdhesion->SetText(FormatValue(s.mfAdhesion));
 	mpCohesion->SetText(FormatValue(s.mfCohesion));
@@ -277,7 +267,7 @@ void cLuxFlexMenu::Populate(const cFlexSettings& s)
 	RefreshControls();
 }
 
-void cLuxFlexMenu::RefreshControls()
+void cFlexSettingsPanel::RefreshControls()
 {
 	mpParticleFriction->SetEnabled(!mpAutoParticleFriction->IsChecked());
 
@@ -288,7 +278,7 @@ void cLuxFlexMenu::RefreshControls()
 	RefreshPreview();
 }
 
-bool cLuxFlexMenu::ControlsChanged(iWidget* widget, const cGuiMessageData&)
+bool cFlexSettingsPanel::ControlsChanged(iWidget* widget, const cGuiMessageData&)
 {
 	if(widget == mpAutoParticleFriction)
 	{
@@ -300,14 +290,14 @@ bool cLuxFlexMenu::ControlsChanged(iWidget* widget, const cGuiMessageData&)
 		else
 		{
 			float value;
-			if(!LuxFlexConfig::ParseFloat(cString::To8Char(mpParticleFriction->GetText()),value))
+			if(!FlexConfig::ParseFloat(cString::To8Char(mpParticleFriction->GetText()),value))
 				mpParticleFriction->SetText(FormatValue(cFlexSettings().mfParticleFriction));
 		}
 	}
 	RefreshControls();
 	return true;
 }
-kGuiCallbackDeclaredFuncEnd(cLuxFlexMenu,ControlsChanged);
+kGuiCallbackDeclaredFuncEnd(cFlexSettingsPanel,ControlsChanged);
 
 // Round display-only values to six significant digits, retaining tiny coefficients.
 static tWString FormatPreview(float value)
@@ -318,23 +308,23 @@ static tWString FormatPreview(float value)
 	return out.str();
 }
 
-void cLuxFlexMenu::RefreshPreview()
+void cFlexSettingsPanel::RefreshPreview()
 {
-	auto* world = CurrentPhysicsWorld();
+	auto* world = mpWorld;
 	// Invalid or incomplete inputs keep the active value for the reload comparison.
 	cFlexSettings s;
 	if(world) s.CopyAllocationFrom(world->GetFlexSettings());
-	const bool radius = LuxFlexConfig::ParseFloat(cString::To8Char(mpRadius->GetText()),
+	const bool radius = FlexConfig::ParseFloat(cString::To8Char(mpRadius->GetText()),
 		s.mfRadius,cFlexSettings::MaxRadius,cFlexSettings::MinRadius);
-	const bool rest = LuxFlexConfig::ParseFloat(cString::To8Char(mpRestRatio->GetText()),
+	const bool rest = FlexConfig::ParseFloat(cString::To8Char(mpRestRatio->GetText()),
 		s.mfRestDistanceRatio,1,cFlexSettings::MinRestDistanceRatio) && radius;
-	const bool collision = LuxFlexConfig::ParseFloat(cString::To8Char(mpCollisionRatio->GetText()),
+	const bool collision = FlexConfig::ParseFloat(cString::To8Char(mpCollisionRatio->GetText()),
 		s.mfCollisionDistanceRatio,1,cFlexSettings::MinCollisionDistanceRatio) && rest;
-	LuxFlexConfig::ParseCount(cString::To8Char(mpCapacity->GetText()),s.mlMaxParticles,cFlexSettings::ParticleLimit);
+	FlexConfig::ParseCount(cString::To8Char(mpCapacity->GetText()),s.mlMaxParticles,cFlexSettings::ParticleLimit);
 
 	// A saved change can still be pending when the panel is reopened.
-	const auto& saved = gpBase->mpEngine->GetPhysics()->GetFlexSettings();
-	mpReloadNote->SetVisible(world && world->IsFlexAllocationLocked() &&
+	const auto& saved = mpEngine->GetPhysics()->GetFlexSettings();
+	mpReloadNote->SetVisible(!mbEditor && world && world->IsFlexAllocationLocked() &&
 		(!world->GetFlexSettings().HasSameAllocation(s) || !world->GetFlexSettings().HasSameAllocation(saved)));
 	mpCapacityNote->SetText(world ? _W("Current map limit   ") +
 		cString::ToStringW(world->GetFlexSettings().mlMaxParticles) : _W("No map loaded."));
@@ -345,25 +335,25 @@ void cLuxFlexMenu::RefreshPreview()
 
 	if(mpAutoParticleFriction->IsChecked())
 	{
-		const bool valid = LuxFlexConfig::ParseFloat(cString::To8Char(mpDynamic->GetText()),s.mfDynamicFriction);
+		const bool valid = FlexConfig::ParseFloat(cString::To8Char(mpDynamic->GetText()),s.mfDynamicFriction);
 		mpParticleFriction->SetText(valid ? FormatPreview(s.GetParticleFriction()) : _W("-"));
 	}
 }
 
-bool cLuxFlexMenu::PreviewChanged(iWidget*, const cGuiMessageData&)
+bool cFlexSettingsPanel::PreviewChanged(iWidget*, const cGuiMessageData&)
 {
 	RefreshPreview();
 	return true;
 }
-kGuiCallbackDeclaredFuncEnd(cLuxFlexMenu,PreviewChanged);
+kGuiCallbackDeclaredFuncEnd(cFlexSettingsPanel,PreviewChanged);
 
-void cLuxFlexMenu::ShowStatus(const tWString& text, bool error)
+void cFlexSettingsPanel::ShowStatus(const tWString& text, bool error)
 {
 	mpStatus->SetDefaultFontColor(error ? cColor(0.65f,0.05f,0.05f) : cColor(0,1));
 	mpStatus->SetText(text);
 }
 
-bool cLuxFlexMenu::Read(cFlexSettings& s)
+bool cFlexSettingsPanel::Read(cFlexSettings& s)
 {
 	auto invalid = [this](cWidgetTextBox* box, const tWString& message)
 	{
@@ -381,7 +371,7 @@ bool cLuxFlexMenu::Read(cFlexSettings& s)
 	auto number = [&](cWidgetTextBox* box, float& value, const tWString& label,
 		float maximum = (std::numeric_limits<float>::max)(), float minimum = 0)
 	{
-		if(LuxFlexConfig::ParseFloat(cString::To8Char(box->GetText()),value,maximum,minimum)) return true;
+		if(FlexConfig::ParseFloat(cString::To8Char(box->GetText()),value,maximum,minimum)) return true;
 		if(maximum == (std::numeric_limits<float>::max)())
 			return invalid(box,label + _W(" must be a nonnegative number."));
 		return invalid(box,label + _W(" must be between ") + FormatValue(minimum) +
@@ -389,7 +379,7 @@ bool cLuxFlexMenu::Read(cFlexSettings& s)
 	};
 	auto count = [&](cWidgetTextBox* box, int& value, const tWString& label, int maximum)
 	{
-		if(LuxFlexConfig::ParseCount(cString::To8Char(box->GetText()),value,maximum)) return true;
+		if(FlexConfig::ParseCount(cString::To8Char(box->GetText()),value,maximum)) return true;
 		return invalid(box,label + _W(" must be a whole number from 1 to ") + cString::ToStringW(maximum) + _W("."));
 	};
 
@@ -399,7 +389,7 @@ bool cLuxFlexMenu::Read(cFlexSettings& s)
 	   !number(mpSurfaceTension,s.mfSurfaceTension,_W("Surface tension"),cFlexSettings::MaxSurfaceTension) ||
 	   !number(mpGravity,s.mfGravity,_W("Gravity"),cFlexSettings::MaxGravity,-cFlexSettings::MaxGravity) ||
 	   !number(mpRadius,s.mfRadius,_W("Radius"),cFlexSettings::MaxRadius,cFlexSettings::MinRadius)) return false;
-	if(!LuxFlexConfig::ParseFloat(cString::To8Char(mpTimeScale->GetText()),s.mfTimeScale,cFlexSettings::MaxTimeScale) ||
+	if(!FlexConfig::ParseFloat(cString::To8Char(mpTimeScale->GetText()),s.mfTimeScale,cFlexSettings::MaxTimeScale) ||
 	   !cFlexSettings::IsValidTimeScale(s.mfTimeScale))
 		return invalid(mpTimeScale,_W("Time scale must be 0 to pause or between 0.01 and 2."));
 
@@ -429,17 +419,15 @@ bool cLuxFlexMenu::Read(cFlexSettings& s)
 	return true;
 }
 
-bool cLuxFlexMenu::Apply(iWidget*, const cGuiMessageData&)
+bool cFlexSettingsPanel::Apply(iWidget*, const cGuiMessageData&)
 {
 	cFlexSettings settings;
 	if(!Read(settings)) return true;
 
 	// Explicit saves also work when saving the rest of the settings on exit is disabled.
-	cPhysics* physics = gpBase->mpEngine->GetPhysics();
-	LuxFlexConfig::Store(gpBase->mpMainConfig,settings);
-	if(!gpBase->mpMainConfig->Save())
+	cPhysics* physics = mpEngine->GetPhysics();
+	if(!FlexConfig::Save(mpConfig, settings))
 	{
-		LuxFlexConfig::Store(gpBase->mpMainConfig,physics->GetFlexSettings());
 		ShowStatus(_W("Could not save main_settings.cfg. Changes were not applied."),true);
 		return true;
 	}
@@ -449,25 +437,25 @@ bool cLuxFlexMenu::Apply(iWidget*, const cGuiMessageData&)
 	ShowStatus(_W("FleX settings saved. Press Esc to return."));
 	return true;
 }
-kGuiCallbackDeclaredFuncEnd(cLuxFlexMenu,Apply);
+kGuiCallbackDeclaredFuncEnd(cFlexSettingsPanel,Apply);
 
-bool cLuxFlexMenu::Defaults(iWidget*, const cGuiMessageData&)
+bool cFlexSettingsPanel::Defaults(iWidget*, const cGuiMessageData&)
 {
 	Populate(cFlexSettings());
 	ShowStatus(_W("Defaults loaded. Choose Apply to save them."));
 	return true;
 }
-kGuiCallbackDeclaredFuncEnd(cLuxFlexMenu,Defaults);
+kGuiCallbackDeclaredFuncEnd(cFlexSettingsPanel,Defaults);
 
-bool cLuxFlexMenu::Dismiss(iWidget*, const cGuiMessageData&)
+bool cFlexSettingsPanel::Dismiss(iWidget*, const cGuiMessageData&)
 {
 	// Restore focus after the GUI finishes dispatching the click.
 	mbClose = true;
 	return true;
 }
-kGuiCallbackDeclaredFuncEnd(cLuxFlexMenu,Dismiss);
+kGuiCallbackDeclaredFuncEnd(cFlexSettingsPanel,Dismiss);
 
-bool cLuxFlexMenu::PickColor(iWidget* widget, const cGuiMessageData& data)
+bool cFlexSettingsPanel::PickColor(iWidget* widget, const cGuiMessageData& data)
 {
 	if(widget == mpSwatch && data.mlVal != eGuiMouseButton_Left) return false;
 	if(mpPicker) return true;
@@ -481,24 +469,24 @@ bool cLuxFlexMenu::PickColor(iWidget* widget, const cGuiMessageData& data)
 	mpPicker->AddOnDestroyCallback(this,kGuiCallback(PickerClosed));
 	return true;
 }
-kGuiCallbackDeclaredFuncEnd(cLuxFlexMenu,PickColor);
+kGuiCallbackDeclaredFuncEnd(cFlexSettingsPanel,PickColor);
 
-bool cLuxFlexMenu::ColorPicked(iWidget*, const cGuiMessageData&)
+bool cFlexSettingsPanel::ColorPicked(iWidget*, const cGuiMessageData&)
 {
 	mpSwatch->SetBackGroundColor(mPickedColor);
 	ShowStatus(_W("Scattering color selected. Choose Apply to save it."));
 	return true;
 }
-kGuiCallbackDeclaredFuncEnd(cLuxFlexMenu,ColorPicked);
+kGuiCallbackDeclaredFuncEnd(cFlexSettingsPanel,ColorPicked);
 
-bool cLuxFlexMenu::PickerClosed(iWidget*, const cGuiMessageData&)
+bool cFlexSettingsPanel::PickerClosed(iWidget*, const cGuiMessageData&)
 {
 	mpPicker = NULL;
 	return true;
 }
-kGuiCallbackDeclaredFuncEnd(cLuxFlexMenu,PickerClosed);
+kGuiCallbackDeclaredFuncEnd(cFlexSettingsPanel,PickerClosed);
 
-bool cLuxFlexMenu::CancelPicker()
+bool cFlexSettingsPanel::CancelPicker()
 {
 	if(!mpPicker) return false;
 	mpPicker->Cancel();

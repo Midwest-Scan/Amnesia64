@@ -116,6 +116,7 @@ public:
 
 	void SetCurrentMap(cLuxMap* apMap, bool abRunScript, bool abFirstTime, const tString& asPlayerPos);
 	cLuxMap* GetCurrentMap(){ return mpCurrentMap;}
+	void PrepareFlexRenderer();
 
 	cViewport* GetViewport(){ return mpViewport;}
 

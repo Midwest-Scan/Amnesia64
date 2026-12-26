@@ -140,6 +140,48 @@ or trigger scripted prop interactions or collision effects.
 Saves restore placements by ID with their position and rotation. A held box
 reloads at rest with the player's hands free. Fluid is transient.
 
+### Placing fluid in the Level Editor
+
+Choose **Areas** and select **FleX**, then draw a box. Select it and open the
+**Area** tab to set **Flow Behavior**. Geometry and Inflow have a single
+arrow pointing along local +Z. Rotate the box to aim it. **Initial Velocity**
+sets the speed along that axis in m/s (0 to 15). Leave space in front of
+the outlet for the layers emitted in a single update, especially at high
+speeds.
+
+Direction arrows stay about the same size on screen as you zoom. Particle
+previews use the actual spacing in the world.
+
+| Flow Behavior | Effect | Selected viewport |
+| --- | --- | --- |
+| Geometry | Fill the box once on activation. The default speed is zero. | Particle count and solver capacity |
+| Inflow | Emit layers from the +Z face. The starting speed is 1 m/s. Zero stops the flow. | Flow rate in particles/s and solver capacity |
+| Outflow | Remove fluid crossing the box, including fast particles crossing a thin drain. Rigid bodies are unaffected. | Orange outline with six inward arrows |
+
+**Edit > FleX settings** opens the same panel as the game. **Apply** updates
+the preview immediately. Each application reads the shared settings on
+startup and when opening the panel. If the game is already running, open
+its panel and apply the new values to update the simulation.
+
+The preview uses the fluid rest distance (radius times rest distance ratio).
+The grid fits whole cells in each dimension. A 1 m cube at the default
+0.065 m spacing holds 15 x 15 x 15 = 3,375 particles. An inflow of that
+width and height at 1 m/s targets 225 / 0.065 or about 3,462 particles per
+simulation second. Reducing the spacing increases both numbers. Large
+previews sample up to 65,536 markers while the counts use the full grid.
+
+Saving a map checks active Geometry areas and FleX rigid bodies against the
+shared capacity and estimates whether one simultaneous layer from each
+active inflow will fit. A warning in the viewport and log still lets you
+save. The check assumes empty space. Overlapping sources, drains and
+obstructions can reduce the actual count. A fill that cannot fit is skipped.
+An inflow drops layers it cannot fit and resumes when space opens up.
+
+Scripts can toggle an area with `SetEntityActive`. Reactivating Geometry
+requests a new fill. Saves keep the area definitions and active flags.
+Loading a save recreates active fills and resumes inflows and drains.
+Individual fluid particles remain transient.
+
 ### FleX settings
 
 Press the **backquote / tilde** key (below Esc on a US keyboard) during play
@@ -287,14 +329,14 @@ anisotropy data falls back independently to raw centers or spherical samples.
 
 During gameplay, aim into open space and press **F6** to launch 1,000 particles
 at 3.8 m/s. If fewer than 1,000 slots are free, the entire emission is skipped.
-**F7** clears fluid and preserves rigid bodies and their motion. FleX rigid
-bodies always use their original meshes.
+**F7** clears fluid and preserves rigid bodies and their motion. Geometry
+stays empty until reactivated or reloaded. Active inflows continue emitting.
 
 ### Engine integration
 
 - `iPhysicsWorld::EmitFlexFluid(center, velocity, side)` spawns a cubic lattice of
   `side³` particles at the active rest distance. `ClearFlexParticles()`
-  releases the solver if no rigid bodies remain.
+  releases the solver if no rigid bodies or running inflows remain.
 - Each unpaused FleX update runs after Newton with the configured time scale,
   gravity and solver substeps. The first `GetFlexParticles()` after an update
   waits for the position readback. `GetFlexSurfaceParticles()` supplies cached

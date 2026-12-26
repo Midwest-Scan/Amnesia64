@@ -36,6 +36,8 @@ namespace hpl {
 	class iCollideShape;
 	class iFlexWorld;
 	class cFlexBindings;
+	struct cFlexArea;
+	struct cFlexFlows;
 	class cMesh;
 	class cMeshEntity;
 	class iVertexBuffer;
@@ -130,6 +132,9 @@ namespace hpl {
 		bool HasFlexSolver() const { return mpFlex != nullptr; }
 
 		bool EmitFlexFluid(const cVector3f& avCenter, const cVector3f& avVelocity, int alSide);
+		// Register active map areas. Geometry fills once per activation.
+		bool SetFlexArea(int alID, const cFlexArea& aArea);
+		void RemoveFlexArea(int alID);
 		void ClearFlexParticles();
 		const std::vector<cVector3f>& GetFlexParticles() const;
 		const std::vector<cFlexSurfaceParticle>& GetFlexSurfaceParticles() const;
@@ -333,6 +338,7 @@ namespace hpl {
 		cFlexSettings mFlexSettings;
 		std::unique_ptr<iFlexWorld> mpFlex;
 		std::unique_ptr<cFlexBindings> mpFlexBindings;
+		std::unique_ptr<cFlexFlows> mpFlexFlows;
 	};
 };
 #endif // HPL_PHYSICS_WORLD_H

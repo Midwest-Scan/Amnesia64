@@ -99,6 +99,29 @@ void cEditorWindowEntityEditBoxArea::Create()
     ////////////////////////////////////////
 	// Properties in Tab 'Specific'
 	AddInputs(mpTabArea, cVector3f(15,30,0.1f));
+	ConfigureAreaInputs();
+}
+
+void cEditorWindowEntityEditBoxArea::ConfigureAreaInputs()
+{
+	const bool bFlex = mpEntity->GetAreaType()=="FleX";
+	mpInpMesh->GetHandle()->SetVisible(!bFlex);
+	mpInpMesh->GetHandle()->SetEnabled(!bFlex);
+	mpInpSpeed = NULL;
+	if(!bFlex) return;
+
+	if(iEditorInput* pBehavior = mpInputPanel->GetInput(_W("FlowBehavior")))
+		pBehavior->SetLabel(_W("Flow Behavior"));
+
+	cEditorVarInstance* pSpeed = mpEntity->GetVar(_W("InitialVelocity"));
+	if(pSpeed && pSpeed->GetVarType()->GetType()==eVariableType_Float)
+		mpInpSpeed = static_cast<cEditorInputNumber*>(mpInputPanel->GetInput(_W("InitialVelocity")));
+	if(mpInpSpeed)
+	{
+		mpInpSpeed->SetLabel(_W("Initial Velocity (m/s)"));
+		mpInpSpeed->SetLowerBound(true, 0);
+		mpInpSpeed->SetUpperBound(true, cFlexArea::MaxSpeed);
+	}
 }
 
 //----------------------------------------------------------------------------
@@ -120,7 +143,16 @@ void cEditorWindowEntityEditBoxArea::OnUpdate(float afTimeStep)
 		mpEntity->SetTypeChanged(false);
 	}
 
+	const bool bRefresh = mbRefreshInputs;
 	cEditorWindowEntityEditBoxUserDefinedEntity::OnUpdate(afTimeStep);
+	if(bRefresh) ConfigureAreaInputs();
+	if(mpInpSpeed)
+	{
+		cEditorVarInstance* pBehavior = mpEntity->GetVar(_W("FlowBehavior"));
+		const bool bShowSpeed = pBehavior && pBehavior->GetValue()!=_W("Outflow");
+		mpInpSpeed->GetHandle()->SetVisible(bShowSpeed);
+		mpInpSpeed->GetHandle()->SetEnabled(bShowSpeed);
+	}
 
 	cEntityWrapperTypeArea* pType = (cEntityWrapperTypeArea*)mpEntity->GetType();
 	((iEditorInput*)mpInpType)->SetValue(cString::To16Char(pType->GetAreaType()), false);

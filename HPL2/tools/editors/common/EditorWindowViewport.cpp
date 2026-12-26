@@ -546,8 +546,43 @@ bool cEditorWindowViewport::OnViewportLostFocus(const cGuiMessageData& aData)
 
 //----------------------------------------------------------------
 
+void cEditorWindowViewport::ShowWarnings(const tWStringVec& avWarnings)
+{
+	mvWarnings = avWarnings;
+	mlWarningStart = cPlatform::GetApplicationTime();
+}
+
 bool cEditorWindowViewport::OnViewportDraw(const cGuiMessageData& aData)
 {
+	cVector3f vLinePos = mpPresetLabel->GetGlobalPosition() + cVector3f(0,18,0.1f);
+	auto DrawLines = [&](const tWStringVec& lines, const cColor& color)
+	{
+		for(const tWString& sLine : lines)
+		{
+			mpSet->DrawFont(sLine, mpPresetLabel->GetDefaultFontType(), vLinePos + cVector3f(1,1,0),
+				mpPresetLabel->GetDefaultFontSize(), cColor(0,1));
+			mpSet->DrawFont(sLine, mpPresetLabel->GetDefaultFontType(), vLinePos + cVector3f(0,0,0.1f),
+				mpPresetLabel->GetDefaultFontSize(), color);
+			vLinePos.y += 16;
+		}
+	};
+
+	cEditorSelection* pSelection = mpEditor->GetSelection();
+	if(pSelection && pSelection->GetNumEntities()==1)
+	{
+		tWStringVec vLines;
+		pSelection->GetEntities().front()->GetViewportInfo(vLines);
+		DrawLines(vLines, cColor(1,1));
+	}
+
+	if(!mvWarnings.empty() && IsFocused())
+	{
+		if(cPlatform::GetApplicationTime()-mlWarningStart >= 8000)
+			mvWarnings.clear();
+		else
+			DrawLines(mvWarnings, cColor(1,0.65f,0.2f,1));
+	}
+
 	//////////////////////////////////////////////
 	// Draw red frame around selected viewport
 	if(IsFocused()==false)

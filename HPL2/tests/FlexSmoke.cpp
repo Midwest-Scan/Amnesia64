@@ -332,6 +332,159 @@ namespace
 		Check(world.GetFlexSurfaceParticles().empty(), "Stale surface after clear");
 	}
 
+	void CheckAreas(cPhysicsWorldNewton& world)
+	{
+		const auto defaults = world.GetFlexSettings();
+		auto settings = defaults;
+		settings.mlMaxParticles = 8;
+		// Exercise the maximum rest distance, where an unguarded FleX
+		// neighbor radius can produce nonfinite particles on a lattice.
+		settings.mfRadius = 0.125f;
+		settings.mfRestDistanceRatio = 1;
+		settings.mfGravity = settings.mfCohesion = settings.mfViscosity = 0;
+		Check(world.SetFlexSettings(settings), "Could not set area test parameters");
+		const float s = settings.GetSpacing();
+
+		cFlexArea source;
+		source.mvSize = cVector3f(2*s);
+		source.mtxTransform = cMath::MatrixRotateY(kPi2f);
+		source.mtxTransform.SetTranslation(cVector3f(0, 4, 0));
+		source.mfInitialVelocity = 3.75f;
+		const cFlexGrid volume(source, s);
+		Check(volume.GetCount() == 8 && volume.GetLocalPosition(0, 0, 0) == cVector3f(-0.5f*s) &&
+			volume.GetLocalPosition(1, 1, 1) == cVector3f(0.5f*s), "Geometry grid not centered");
+		cFlexArea invalid = source;
+		invalid.mvSize.y = 0;
+		Check(!world.SetFlexArea(1, invalid) && !cFlexGrid(invalid, s).GetCount(), "Accepted an empty area");
+		invalid = source;
+		invalid.mfInitialVelocity = -1;
+		Check(!world.SetFlexArea(1, invalid), "Accepted negative speed");
+
+		Check(world.SetFlexArea(1, source) && world.HasFlexSolver(), "Geometry failed to prewarm");
+		Step(world, 1, 8);
+		const auto& particles = world.GetFlexParticles();
+		Check(std::abs(particles[0].x) < 0.005f && std::abs(particles[0].z - 0.5f*s) < 0.005f,
+			"Geometry failed to rotate samples and initial velocity");
+		world.ClearFlexParticles();
+		Check(world.SetFlexArea(1, source) && !world.HasFlexSolver(), "Cleared Geometry rearmed the solver");
+		Step(world, 2, 0);
+		world.RemoveFlexArea(1);
+		Check(world.SetFlexArea(1, source), "Could not reactivate Geometry");
+		Step(world, 1, 8);
+		world.RemoveFlexArea(1);
+		world.ClearFlexParticles();
+
+		cFlexArea drain;
+		drain.mBehavior = eFlexFlowBehavior_Outflow;
+		drain.mvSize = cVector3f(1, 1, 0.01f);
+		drain.mtxTransform = cMath::MatrixRotateY(kPi2f);
+		drain.mtxTransform.SetTranslation(cVector3f(0.1f, 4, 0));
+		Check(world.SetFlexArea(2, drain) && !world.HasFlexSolver(), "Drain alone allocated a solver");
+		Check(world.EmitFlexFluid(cVector3f(0, 4, 0), cVector3f(12, 0, 0), 1) &&
+			world.EmitFlexFluid(cVector3f(2, 4, 0), cVector3f(1, 0, 0), 1), "Could not emit drain probes");
+		Step(world, 1, 2);
+		Check(world.GetFlexSurfaceParticles().size() == 2, "Missing pre-drain surface");
+		Step(world, 1, 1);
+		Check(std::abs(world.GetFlexParticles()[0].x - (2 + 2.0f/60)) < 0.003f &&
+			world.GetFlexSurfaceParticles().size() == 1, "Compaction lost survivor velocity or surface");
+		drain.mvSize = cVector3f(8);
+		Check(world.SetFlexArea(2, drain), "Could not resize drain");
+		Step(world, 1, 0);
+		Check(world.GetFlexSurfaceParticles().empty(), "Stale drained surface");
+		world.RemoveFlexArea(2);
+		world.ClearFlexParticles();
+
+		// Toggling or moving a drain between ticks must not rewrite the
+		// previous tick's crossing, even when the last area is removed.
+		drain.mvSize = cVector3f(1, 1, 0.01f);
+		Check(world.SetFlexArea(2, drain) && world.EmitFlexFluid(cVector3f(0, 4, 0), cVector3f(12, 0, 0), 1),
+			"Could not set up switched drain");
+		Step(world, 1, 1);
+		world.RemoveFlexArea(2);
+		Step(world, 1, 0);
+
+		drain.mtxTransform.SetTranslation(cVector3f(2, 4, 0));
+		Check(world.SetFlexArea(2, drain) && world.EmitFlexFluid(cVector3f(0, 4, 0), cVector3f(12, 0, 0), 1),
+			"Could not set up moving drain");
+		Step(world, 1, 1);
+		drain.mtxTransform.SetTranslation(cVector3f(0.1f, 4, 0));
+		Check(world.SetFlexArea(2, drain), "Could not move drain behind particle");
+		Step(world, 1, 1);
+		drain.mtxTransform.SetTranslation(world.GetFlexParticles().front());
+		Check(world.SetFlexArea(2, drain), "Could not move drain onto particle");
+		Step(world, 1, 0);
+		world.RemoveFlexArea(2);
+		world.ClearFlexParticles();
+
+		// Moving a Newton collider while the drained solver is idle must
+		// give the same contact as leaving it at the final pose throughout.
+		auto contactAfterDrain = [&](float startY)
+		{
+			auto* box = world.CreateBody("Idle box", world.CreateBoxShape(cVector3f(1, 0.5f, 1), nullptr));
+			box->SetMass(1);
+			box->SetGravity(false);
+			box->SetPosition(cVector3f(0, startY, 0));
+			Check(world.EmitFlexFluid(cVector3f(3, 4, 0), 0, 1), "Could not prime idle solver");
+			Step(world, 1, 1);
+			drain.mvSize = cVector3f(8);
+			Check(world.SetFlexArea(2, drain), "Could not empty solver");
+			Step(world, 1, 0);
+			world.RemoveFlexArea(2);
+			box->SetPosition(cVector3f(0, 3, 0));
+			Step(world, 3, 0);
+			Check(world.EmitFlexFluid(cVector3f(0, 3.25f + 0.5f * settings.GetCollisionDistance(), 0), 0, 1),
+				"Could not restart idle solver");
+			Step(world, 1, 1);
+			const float y = world.GetFlexParticles().front().y;
+			world.DestroyBody(box);
+			world.ClearFlexParticles();
+			return y;
+		};
+		const float stationary = contactAfterDrain(3);
+		Check(std::abs(contactAfterDrain(2) - stationary) < 0.001f, "Stale Newton motion after draining");
+
+		source.mBehavior = eFlexFlowBehavior_Inflow;
+		source.mvSize.y = s;
+		const cFlexGrid nozzle(source, s);
+		Check(nozzle.GetCount() == 2 && nozzle.GetRate(source.mfInitialVelocity) == 60 &&
+			nozzle.GetLocalPosition(0, 0, 0).z == s, "Wrong inflow rate or face");
+		Check(world.SetFlexArea(1, source), "Could not register inflow");
+		settings.mfTimeScale = 0;
+		Check(world.SetFlexSettings(settings), "Could not pause");
+		Step(world, 5, 0);
+		settings.mfTimeScale = 0.5f;
+		Check(world.SetFlexSettings(settings), "Could not resume");
+		Step(world, 3, 0);
+		Step(world, 1, 2);
+		Check(world.GetFlexParticles()[0].x > s, "Inflow did not exit local +Z face");
+		Step(world, 20, 8);
+		Check(world.SetFlexArea(2, drain), "Could not re-enable drain");
+		Step(world, 4, 0);
+		world.RemoveFlexArea(2);
+		Step(world, 3, 0);
+		Step(world, 1, 2);
+		world.ClearFlexParticles();
+		Step(world, 4, 2);
+		// Occupied cells don't accept overlapping drops, even if the
+		// other cells of that same layer have room.
+		world.ClearFlexParticles();
+		const auto blocker = cMath::MatrixMul(source.mtxTransform, nozzle.GetLocalPosition(0, 0, 0));
+		Check(world.EmitFlexFluid(blocker, 0, 1), "Could not block one inflow cell");
+		Step(world, 4, 2);
+		world.ClearFlexParticles();
+
+		settings.mfTimeScale = 1;
+		source.mfInitialVelocity = 15;
+		Check(world.SetFlexSettings(settings) && world.SetFlexArea(1, source), "Could not set fast inflow");
+		Step(world, 1, 4);
+		Check(std::abs(world.GetFlexParticles()[2].x - world.GetFlexParticles()[0].x - s) < 0.003f,
+			"Multiple layers in one tick lost their separation");
+		world.RemoveFlexArea(1);
+		Step(world, 4, 4);
+		world.ClearFlexParticles();
+		Check(world.SetFlexSettings(defaults), "Could not restore area settings");
+	}
+
 	void CheckRigids(cPhysicsWorldNewton& world)
 	{
 		auto solver = iFlexWorld::Create(world.GetFlexSettings());
@@ -396,6 +549,13 @@ namespace
 		step(1);
 		Check(solver->GetParticles().size() == 216, "Mixed solver did not isolate the fluid prefix");
 		CheckSurfaceSamples(solver->GetSurfaceParticles(), solver->GetParticles(), true, true);
+		cFlexFlows flows;
+		auto& drain = flows.areas[1].area;
+		drain.mBehavior = eFlexFlowBehavior_Outflow;
+		drain.mvSize = cVector3f(20);
+		Check(solver->Update(world, 1.0f/60, &flows) && solver->GetParticles().empty() &&
+			solver->GetRigidTransform(second, pose), "Outflow failed to isolate fluid from rigids");
+		Check(solver->Emit(cVector3f(0, 5, 0), 0, 6), "Could not reuse drained slots");
 		solver->ClearFluid();
 		Check(solver->GetSurfaceParticles().empty(), "Cleared fluid survived alongside a rigid");
 		step(1);
@@ -507,6 +667,7 @@ namespace
 		CheckCapacity(world);
 		CheckPhysics(world);
 		CheckSurface(world);
+		CheckAreas(world);
 
 		// The mixed rigid/fluid and final append tests depend on an exact budget.
 		auto budget = world.GetFlexSettings();

@@ -22,6 +22,12 @@
 #include "../common/DirectoryHandler.h"
 #include "../common/EntityWrapper.h"
 #include "../common/EntityWrapperDecal.h"
+#include "../common/EntityWrapperArea.h"
+#include "../common/EditorWindowViewport.h"
+
+#include "impl/FlexMesh.h"
+#include "resources/EntityLoader_Flex.h"
+#include <limits>
 
 #include "../common/EditorBaseClasses.h"
 #include "../common/EditorHelper.h"
@@ -47,6 +53,106 @@ cLevelEditorWorld::cLevelEditorWorld(iEditorBase* apEditor) : iEditorWorld(apEdi
 cLevelEditorWorld::~cLevelEditorWorld()
 {
 	ClearStaticObjectCombos();
+}
+
+//-------------------------------------------------------------------------
+
+bool cLevelEditorWorld::Save(iXmlDocument* apXmlDoc)
+{
+	if(!iEditorWorld::Save(apXmlDoc)) return false;
+
+	// Check the full map only, never a selection export. Inflow is a rate, not
+	// part of the initial allocation. Future outflow depends on the simulation.
+	cEngine* engine = mpEditor->GetEngine();
+	const cFlexSettings& settings = engine->GetPhysics()->GetFlexSettings();
+	const float spacing = settings.GetSpacing();
+	cFlexMeshCache samples(cFlexSettings::ParticleLimit, spacing);
+	std::map<tString, float> expansions;
+	uint64_t geometry = 0, rigid = 0, inflowSites = 0;
+	double inflow = 0;
+	bool incomplete = false;
+	const uint64_t limit = (std::numeric_limits<uint64_t>::max)();
+	for(const auto& entry : GetEntities())
+	{
+		iEntityWrapper* entity = entry.second;
+		if(!entity->IsActive()) continue;
+		if(entity->GetTypeID()==eEditorEntityType_Area)
+		{
+			cEntityWrapperArea* source = static_cast<cEntityWrapperArea*>(entity);
+			if(source->GetAreaType()!="FleX") continue;
+			cFlexArea area;
+			if(!source->GetFlexArea(area))
+			{
+				Warning("Cannot count invalid FleX area '%s'.\n", source->GetName().c_str());
+				incomplete = true;
+				continue;
+			}
+			const cFlexGrid grid(area, spacing);
+			if(area.mBehavior==eFlexFlowBehavior_Geometry)
+				geometry += (std::min)(grid.GetCount(), limit - geometry);
+			else if(area.mBehavior==eFlexFlowBehavior_Inflow && area.mfInitialVelocity > 0)
+			{
+				inflow += grid.GetRate(area.mfInitialVelocity);
+				inflowSites += (std::min)(grid.GetCount(), limit - inflowSites);
+			}
+		}
+		else if(entity->GetTypeID()==eEditorEntityType_Entity)
+		{
+			const tString& file = entity->GetFilename();
+			if(cString::ToLowerCase(cString::GetFileExt(file))!="flex") continue;
+
+			// Resolve each asset once per save and reuse the runtime mesh sampler
+			// for repeated instances with the same scale and expansion.
+			tString error;
+			auto it = expansions.find(file);
+			if(it==expansions.end())
+			{
+				cFlexAsset asset;
+				iXmlDocument* doc = engine->GetResources()->LoadXmlDocument(file);
+				bool valid = doc && asset.Parse(doc, error, spacing);
+				if(doc) engine->GetResources()->DestroyXmlDocument(doc);
+				if(!valid)
+				{
+					Warning("Cannot count FleX asset '%s': %s.\n", file.c_str(), error.c_str());
+					incomplete = true;
+					continue;
+				}
+				it = expansions.emplace(file, asset.mfExpansion).first;
+			}
+			cMeshEntity* mesh = entity->GetMeshEntity();
+			const auto* points = samples.Get(mesh ? mesh->GetMesh() : NULL, entity->GetScale(), it->second, error);
+			if(points) rigid += points->size();
+			else
+			{
+				Warning("Cannot count FleX asset '%s': %s.\n", file.c_str(), error.c_str());
+				incomplete = true;
+			}
+		}
+	}
+
+	const uint64_t total = geometry + (std::min)(rigid, limit - geometry);
+	const uint64_t capacity = settings.mlMaxParticles;
+	tWStringVec warnings;
+	// Estimate a simultaneous first layer from each active inlet. Once the
+	// simulation starts, drains, obstructions and emission times can vary.
+	if(total > capacity || inflowSites > capacity-total)
+	{
+		warnings.push_back(total > capacity ? _W("FleX solver capacity exceeded") :
+			_W("FleX inflows may exceed initial free space"));
+		warnings.push_back(_W("Initial particles: ") + std::to_wstring(total) + _W(" / ") + std::to_wstring(settings.mlMaxParticles));
+		warnings.push_back(_W("Geometry: ") + std::to_wstring(geometry) + _W("   Rigid bodies: ") + std::to_wstring(rigid));
+		if(inflow > 0)
+		{
+			warnings.push_back(_W("One layer per inflow: ") + std::to_wstring(inflowSites));
+			warnings.push_back(_W("Flow rate: ") + cString::ToStringW(float(inflow), 2, true) + _W(" particles/s"));
+		}
+	}
+	if(incomplete) warnings.push_back(_W("Incomplete FleX count. See editor log."));
+	for(const tWString& line : warnings)
+		Warning("%s\n", cString::To8Char(line).c_str());
+	for(cEditorWindowViewport* viewport : mpEditor->GetViewports())
+		viewport->ShowWarnings(warnings);
+	return true;
 }
 
 //-------------------------------------------------------------------------

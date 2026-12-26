@@ -481,6 +481,14 @@ public:
 	virtual void Create(iEditorWindow* apWindow, iWidget* apWidget);
 	void Update();
 
+	iEditorInput* GetInput(const tWString& asName)
+	{
+		for(iEditorVarInput* pEntry : mvInputs)
+			if(pEntry->GetVar()->GetName()==asName)
+				return pEntry->GetInput();
+		return NULL;
+	}
+
 	void SetCallback(void*, tEditorVarInputPanelCallback);
 	bool RunCallback(iEditorVarInput* apInput);
 protected:

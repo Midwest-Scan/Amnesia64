@@ -486,19 +486,25 @@ void cLuxMapHandler::SetCurrentMap(cLuxMap* apMap, bool abRunScript, bool abFirs
 		//Set this as world in viewport
 		mpViewport->SetWorld(mpCurrentMap->GetWorld());
 
-		// Move buffer creation into map loading without starting FleX on ordinary maps.
-		iPhysicsWorld* world = mpCurrentMap->GetPhysicsWorld();
-		if(world && world->HasFlexSolver())
-		{
-			const cFlexSettings& settings = world->GetFlexSettings();
-			mRenderCallback.GetFlexRenderer()->ReserveParticles(settings.mlMaxParticles,settings.mbSurfaceRendering);
-		}
+		PrepareFlexRenderer();
 	}
 	else
 	{
 		//If no map, set NULL as world
 		mpViewport->SetWorld(NULL);
 	}
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxMapHandler::PrepareFlexRenderer()
+{
+	// Restoring a save or running OnEnter can activate the first source on a map.
+	iPhysicsWorld* world = mpCurrentMap ? mpCurrentMap->GetPhysicsWorld() : NULL;
+	if(!world || !world->HasFlexSolver()) return;
+
+	const cFlexSettings& settings = world->GetFlexSettings();
+	mRenderCallback.GetFlexRenderer()->ReserveParticles(settings.mlMaxParticles, settings.mbSurfaceRendering);
 }
 
 //-----------------------------------------------------------------------
@@ -704,7 +710,7 @@ void cLuxMapHandler::CheckMapChange(float afTimeStep)
 		// Run enter script! (otherwise a save in oneter will not be correct!)
 		if(bFirstTime) mpCurrentMap->RunScript("OnStart()");
 		mpCurrentMap->RunScript("OnEnter()");
-
+		PrepareFlexRenderer();
 
 		mpSavedGameMutex->Unlock();
 

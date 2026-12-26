@@ -45,6 +45,7 @@ public:
 	void Create();
 protected:
 	void OnUpdate(float afTimeStep);
+	void ConfigureAreaInputs();
 	bool WindowSpecificInputCallback(iEditorInput* apInput);
 
 	cWidgetTab* mpTabGeneral;
@@ -52,6 +53,7 @@ protected:
 
 	cEditorInputEnum* mpInpType;
 	cEditorInputFile* mpInpMesh;
+	cEditorInputNumber* mpInpSpeed = NULL;
 
 	cEntityWrapperArea* mpEntity;
 };

@@ -21,6 +21,7 @@
 #define HPLEDITOR_ENTITY_WRAPPER_AREA_H
 
 #include "EntityWrapper.h"
+#include "physics/FlexArea.h"
 
 class cEditorWindowViewport;
 
@@ -73,6 +74,7 @@ class cEntityWrapperDataArea : public iEntityWrapperDataUserDefinedEntity
 {
 public:
 	cEntityWrapperDataArea(iEntityWrapperType*);
+	bool Load(cXmlElement* apElement) override;
 	
 protected:
 	iEntityWrapper* CreateSpecificEntity();
@@ -97,6 +99,10 @@ public:
 	const tString& GetAreaType();
 	void SetAreaType(const tString& asX);
 
+	bool GetFlexArea(cFlexArea& aArea);
+	void GetViewportInfo(tWStringVec& avLines) override;
+	iEditorAction* CreateActionSetUserVariable(const tWString& asName, const tWString& asValue) override;
+
 	bool GetTypeChanged() { return mbTypeChanged; }
 	void SetTypeChanged(bool abX) { mbTypeChanged = abX; }
 
@@ -108,6 +114,9 @@ public:
 	cEditorWindowEntityEditBox* CreateEditBox(cEditorEditModeSelect* apEditMode);
 protected:
 	cEntityIcon* CreateIcon();
+	void OnSetSelected(bool abX) override;
+	void DrawFlexPreview(cRendererCallbackFunctions* apFunctions, const cFlexArea& aArea);
+	void ClearFlexPreview();
 	void OnSetVar(const tWString& asName, const tWString& asValue) {}
 
 	//////////////////////
@@ -117,6 +126,11 @@ protected:
 	cMaterial*	mpMat;
 
 	bool mbTypeChanged;
+
+	iVertexBuffer* mpFlexPreview = NULL;
+	cVector3f mvPreviewSize;
+	float mfPreviewSpacing = 0;
+	eFlexFlowBehavior mPreviewBehavior = eFlexFlowBehavior_Geometry;
 };
 
 //---------------------------------------------------------------------

@@ -18,6 +18,7 @@
  */
 
 #include "hpl.h"
+#include "resources/FlexConfig.h"
 using namespace hpl;
 
 #include "LevelEditor.h"
@@ -132,6 +133,8 @@ cLevelEditor::cLevelEditor() : iEditorBase(_W("Maps"), _W("*.map"))
 
 cLevelEditor::~cLevelEditor()
 {
+	if(mpFlexPanel) hplDelete(mpFlexPanel);
+	if(mpFlexConfig) hplDelete(mpFlexConfig);
 	OnSaveConfig();
 }
 
@@ -329,6 +332,11 @@ bool cLevelEditor::MainMenu_ItemClick(iWidget* apWidget, const cGuiMessageData& 
 		AddWindow(mpWindowGroup);
 	}
 	///////////////////////////////////////////////
+	// Menu Item "Edit.FleX settings"
+	else if(apWidget==mpMainMenuFlexSettings)
+	{
+		if(mpFlexPanel) mpFlexPanel->Open();
+	}
 	// Menu Item "Edit.Level settings"
 	else if(apWidget==mpMainMenuLevelSettings)
 	{
@@ -503,6 +511,29 @@ void cLevelEditor::UpdateEditMenu()
 
 void cLevelEditor::OnInit()
 {
+	// Match the game's profile, including first launch before it has been saved.
+	cConfigFile init(_W("config/main_init.cfg"));
+	init.Load();
+	const tWString root = cString::AddSlashAtEndW(cPlatform::GetSystemSpecialPath(eSystemPath_Personal)) + _W("Amnesia/");
+	const tWString folder = root + init.GetStringW("Directories","MainSaveFolder",_W("Main")) + _W("/");
+	const tWString path = folder + _W("main_settings.cfg");
+	const bool firstRun = !cPlatform::FileExists(path);
+	const tWString defaults = init.GetStringW("ConfigFiles","DefaultMainSettingsSDL2",_W("config/default_main_settings_sdl2.cfg"));
+	mpFlexConfig = hplNew(cConfigFile, (firstRun ? defaults : path));
+	if(mpFlexConfig->Load())
+	{
+		if(firstRun)
+		{
+			if(!cPlatform::FolderExists(root)) cPlatform::CreateFolder(root);
+			if(!cPlatform::FolderExists(folder)) cPlatform::CreateFolder(folder);
+			mpFlexConfig->SetFileLocation(path);
+		}
+		mpEngine->GetPhysics()->SetFlexSettings(FlexConfig::Load(mpFlexConfig));
+		mpFlexPanel = hplNew(cFlexSettingsPanel, (mpEngine, mpFlexConfig, true));
+	}
+	else
+		Warning("Cannot load main settings. Using default FleX preview settings.\n");
+
 	/////////////////////////////////////////////////////////
 	// Add any extra dirs to resources!
 	// static objects
@@ -631,8 +662,19 @@ void cLevelEditor::OnPostUpdateLayout()
 
 void cLevelEditor::OnInitInput()
 {
-	/////////////////////////////////////////////////////////
-	// Set up Special input keys
+	mpEngine->GetInput()->CreateAction("CloseFlexSettings")->AddKey(eKey_Escape);
+}
+
+bool cLevelEditor::OnModalInput()
+{
+	if(!mpFlexPanel || !mpFlexPanel->IsOpen()) return false;
+	cInput* input = mpEngine->GetInput();
+	if(mpFlexPanel->WantsClose() || (input->BecameTriggerd("CloseFlexSettings") && !mpFlexPanel->CancelPicker()))
+	{
+		mpFlexPanel->Close();
+		input->ResetActionsToCurrentState();
+	}
+	return true;
 }
 
 //--------------------------------------------------------------------
@@ -894,6 +936,10 @@ cWidgetMainMenu* cLevelEditor::CreateMainMenu()
 	// Level settings
 	mpMainMenuLevelSettings = pItem->AddMenuItem(_W("Level settings"));
 	mpMainMenuLevelSettings->AddCallback(eGuiMessage_ButtonPressed,this,kGuiCallback(MainMenu_ItemClick));
+
+	mpMainMenuFlexSettings = pItem->AddMenuItem(_W("FleX settings"));
+	mpMainMenuFlexSettings->AddCallback(eGuiMessage_ButtonPressed,this,kGuiCallback(MainMenu_ItemClick));
+	mpMainMenuFlexSettings->SetEnabled(mpFlexPanel!=NULL);
 
 	pItem->AddSeparator();
 

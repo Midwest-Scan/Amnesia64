@@ -18,7 +18,7 @@
  */
 
 #include "LuxInputHandler.h"
-#include "LuxFlexMenu.h"
+#include "gui/FlexSettingsPanel.h"
 
 #include "LuxPlayer.h"
 #include "LuxPlayerState.h"
@@ -357,6 +357,7 @@ cLuxInputHandler::cLuxInputHandler() : iLuxUpdateable("LuxInputHandler")
 
 cLuxInputHandler::~cLuxInputHandler()
 {
+	CloseFlexMenu();
 	if(mpFlexMenu) hplDelete(mpFlexMenu);
 }
 
@@ -508,11 +509,19 @@ void cLuxInputHandler::Update(float afTimeStep)
 	}
 	if(toggle && mState != eLuxInputState_LoadScreen && mState != eLuxInputState_Null)
 	{
-		if(!mpFlexMenu) mpFlexMenu = hplNew(cLuxFlexMenu, ());
+		if(!mpFlexMenu) mpFlexMenu = hplNew(cFlexSettingsPanel, (gpBase->mpEngine, gpBase->mpMainConfig));
 		const bool captured = mState != eLuxInputState_MainMenu && mState != eLuxInputState_PreMenu &&
 			(mState != eLuxInputState_Debug || gpBase->mpConfigHandler->mbFullscreen);
-		if(mpFlexMenu->Open(captured))
+		cLuxMap* map = gpBase->mpMapHandler->GetCurrentMap();
+		if(mpFlexMenu->Open(map ? map->GetPhysicsWorld() : NULL))
 		{
+			mbFlexMouseReleased = captured;
+			if(captured)
+			{
+				auto* input = mpInput->GetLowLevel();
+				if(!gpBase->mpConfigHandler->mbFullscreen) input->LockInput(false);
+				input->RelativeMouse(false);
+			}
 			// A release while the overlay has focus must not leave a held action latched.
 			if(mState == eLuxInputState_Game && mpPlayer->IsActive() && !mpPlayer->IsDead())
 			{
@@ -563,6 +572,13 @@ void cLuxInputHandler::CloseFlexMenu()
 {
 	if(!mpFlexMenu || !mpFlexMenu->IsOpen()) return;
 	mpFlexMenu->Close();
+	if(mbFlexMouseReleased)
+	{
+		auto* input = mpInput->GetLowLevel();
+		if(!gpBase->mpConfigHandler->mbFullscreen) input->LockInput(true);
+		input->RelativeMouse(true);
+		mbFlexMouseReleased = false;
+	}
 	mpInput->ResetActionsToCurrentState();
 	ResetSmoothMousePos();
 	mvLastAbsMousePos = mpInput->GetMouse()->GetAbsPosition();

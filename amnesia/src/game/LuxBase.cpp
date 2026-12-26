@@ -19,7 +19,7 @@
 
 #include "LuxBase.h"
 
-#include "LuxFlexConfig.h"
+#include "resources/FlexConfig.h"
 #include "LuxInputHandler.h"
 
 #include "LuxMapHandler.h"
@@ -81,6 +81,7 @@
 #include "LuxArea_Script.h"
 #include "LuxArea_Flashback.h"
 #include "LuxArea_Ladder.h"
+#include "LuxArea_Flex.h"
 #include "LuxArea_Liquid.h"
 #include "LuxArea_Sticky.h"
 #include "LuxArea_Insanity.h"
@@ -1082,7 +1083,7 @@ void cLuxBase::SaveConfig()
 	///////////////////////
 	//Save the config files
 	Log(" Saving main config.\n");
-	mpMainConfig->Save();
+	FlexConfig::SaveMain(mpMainConfig);
 	if(mpUserConfig)
 	{
 		Log(" Saving user config.\n");
@@ -1174,7 +1175,7 @@ bool cLuxBase::InitEngine()
 #endif
 
 	// A map can allocate its solver while loading the first .flex placement.
-	mpEngine->GetPhysics()->SetFlexSettings(LuxFlexConfig::Load(mpMainConfig));
+	mpEngine->GetPhysics()->SetFlexSettings(FlexConfig::Load(mpMainConfig));
 	mpEngine->GetPhysics()->LoadSurfaceData(msMaterialConfigPath);
 
 	/////////////////////////
@@ -1361,6 +1362,7 @@ bool cLuxBase::InitGame()
 #ifndef LUX_DEMO_VERSION
 	mpEngine->GetResources()->AddAreaLoader(hplNew(cLuxAreaLoader_Ladder, ("Ladder")));
 #endif
+	mpEngine->GetResources()->AddAreaLoader(hplNew(cLuxAreaLoader_Flex, ("FleX")));
 	mpEngine->GetResources()->AddAreaLoader(hplNew(cLuxAreaLoader_Liquid, ("Liquid")));
 #ifndef LUX_DEMO_VERSION
 	mpEngine->GetResources()->AddAreaLoader(hplNew(cLuxAreaLoader_Sticky, ("Sticky")));

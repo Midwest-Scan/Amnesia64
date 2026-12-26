@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "LuxFlexConfig.h"
+#include "resources/FlexConfig.h"
+#include "resources/ConfigFile.h"
+#include "system/Platform.h"
+#include "system/String.h"
+#include "system/LowLevelSystem.h"
 
 #include <locale>
 #include <sstream>
 
-namespace LuxFlexConfig
+namespace hpl { namespace FlexConfig
 {
+	static void Store(cConfigFile* mainConfig, const cFlexSettings& settings);
+
 	// Zero is meaningful for several settings. A failed parse leaves the
 	// existing value intact instead of silently turning it into zero.
 	template<class T>
@@ -139,7 +145,7 @@ namespace LuxFlexConfig
 		return settings;
 	}
 
-	void Store(cConfigFile* mainConfig, const cFlexSettings& settings)
+	static void Store(cConfigFile* mainConfig, const cFlexSettings& settings)
 	{
 		const cVector3f& color = settings.mvScatteringColor;
 		// TinyXML updates existing attributes in place. Reinsert only known
@@ -185,4 +191,46 @@ namespace LuxFlexConfig
 		write("ScatteringColor",
 			FormatFloat(color.x) + " " + FormatFloat(color.y) + " " + FormatFloat(color.z));
 	}
-}
+
+	cFlexSettings ReadLatest(cConfigFile* mainConfig)
+	{
+		const tWString& path = mainConfig->GetFileLocation();
+		cConfigFile latest(path);
+		if(cPlatform::FileExists(path) && latest.Load()) return Load(&latest);
+		return Load(mainConfig);
+	}
+
+	bool Save(cConfigFile* mainConfig, const cFlexSettings& settings)
+	{
+		if(!settings.IsValid()) return false;
+		const tWString& path = mainConfig->GetFileLocation();
+		if(cPlatform::FileExists(path))
+		{
+			cConfigFile latest(path);
+			if(!latest.Load()) return false;
+			Store(&latest, settings);
+			if(!latest.Save()) return false;
+			Store(mainConfig, settings);
+			return true;
+		}
+
+		// On first run, include the other defaults loaded by the host.
+		const cFlexSettings previous = Load(mainConfig);
+		Store(mainConfig, settings);
+		if(mainConfig->Save()) return true;
+		Store(mainConfig, previous);
+		return false;
+	}
+
+	bool SaveMain(cConfigFile* mainConfig)
+	{
+		const tWString& path = mainConfig->GetFileLocation();
+		if(cPlatform::FileExists(path))
+		{
+			cConfigFile latest(path);
+			if(!latest.Load()) return false;
+			Store(mainConfig, Load(&latest));
+		}
+		return mainConfig->Save();
+	}
+}}

@@ -2,7 +2,8 @@
 
 #pragma once
 
-#include "math/MathTypes.h"
+#include "physics/FlexArea.h"
+#include <map>
 #include <memory>
 
 namespace hpl {
@@ -13,6 +14,19 @@ namespace hpl {
 	class iCharacterBody;
 	class iPhysicsBody;
 	class iPhysicsWorld;
+
+	// A fluid-only solver may be recreated on clear. Keep each area's
+	// activation and emission clock with the world, outside the solver.
+	struct cFlexFlows
+	{
+		struct cFlow
+		{
+			cFlexArea area;
+			double distance = 0;
+			bool seeded = false;
+		};
+		std::map<int, cFlow> areas;
+	};
 
 	// No SDK types or runtime dependencies in the public physics interface.
 	class iFlexWorld
@@ -33,7 +47,7 @@ namespace hpl {
 		virtual bool ResetRigid(int alHandle, const cMatrixf& aTransform) = 0;
 		virtual void RemoveRigid(int alHandle) = 0;
 		virtual bool HasRigids() const = 0;
-		virtual bool Update(iPhysicsWorld& aWorld, float afTimeStep) = 0;
+		virtual bool Update(iPhysicsWorld& aWorld, float afTimeStep, cFlexFlows* apFlows = nullptr) = 0;
 		virtual void ForgetBody(iPhysicsBody* apBody) = 0;
 		virtual const std::vector<cVector3f>& GetParticles() = 0;
 		virtual const std::vector<cFlexSurfaceParticle>& GetSurfaceParticles() = 0;

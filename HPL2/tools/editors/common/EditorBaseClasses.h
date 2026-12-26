@@ -414,6 +414,7 @@ protected:
 	virtual void SetUpWindowAreas();
 	virtual void SetUpViewports();
 
+	virtual bool OnModalInput(){ return false; }
 	virtual void OnUpdate(float afTimeStep){}
 	virtual void AppGotInputFocus();
 

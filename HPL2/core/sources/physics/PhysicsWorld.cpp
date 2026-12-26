@@ -199,7 +199,7 @@ namespace hpl {
 
 		// Use the final Newton poses, once per world tick (never per viewport).
 		if(!mpFlex || afTimeStep <= 0) return;
-		if(!mpFlex->Update(*this, afTimeStep))
+		if(!mpFlex->Update(*this, afTimeStep, mpFlexFlows.get()))
 		{
 			Warning("FleX update failed, releasing the solver.\n");
 			mpFlex.reset();
@@ -234,20 +234,62 @@ namespace hpl {
 		return mpFlex && mpFlex->Emit(avCenter, avVelocity, alSide);
 	}
 
+	bool iPhysicsWorld::SetFlexArea(int id, const cFlexArea& area)
+	{
+		if(!area.IsValid()) return false;
+		if(!mpFlexFlows) mpFlexFlows = std::make_unique<cFlexFlows>();
+		auto& flow = mpFlexFlows->areas[id];
+		if(flow.area.mBehavior != area.mBehavior) flow = cFlexFlows::cFlow{};
+		// Create the solver during load, but only seed on the first running
+		// step, once the other areas and all rigid bodies are registered.
+		if(!mpFlex && ((area.mBehavior == eFlexFlowBehavior_Geometry && !flow.seeded) ||
+			(area.mBehavior == eFlexFlowBehavior_Inflow && area.mfInitialVelocity > 0)))
+		{
+			mpFlex = iFlexWorld::Create(mFlexSettings);
+			if(!mpFlex)
+			{
+				RemoveFlexArea(id);
+				return false;
+			}
+		}
+		flow.area = area;
+		return true;
+	}
+
+	void iPhysicsWorld::RemoveFlexArea(int id)
+	{
+		if(!mpFlexFlows) return;
+		mpFlexFlows->areas.erase(id);
+		if(mpFlexFlows->areas.empty()) mpFlexFlows.reset();
+	}
+
 	void iPhysicsWorld::ClearFlexParticles()
 	{
 		if(!mpFlex) return;
-		if(mpFlex->HasRigids())
+		bool emitting = false;
+		if(mpFlexFlows)
+		{
+			for(auto& entry : mpFlexFlows->areas)
+			{
+				auto& flow = entry.second;
+				flow.seeded = true;
+				flow.distance = 0;
+				if(flow.area.mBehavior == eFlexFlowBehavior_Inflow && flow.area.mfInitialVelocity > 0)
+					emitting = true;
+			}
+		}
+		// Cached rigid samples still require the original spacing and capacity.
+		// Keep an active inflow's solver warm unless applying a new allocation.
+		auto* physics = !mpFlexBindings && mpWorld ? mpWorld->GetPhysics() : nullptr;
+		if(mpFlex->HasRigids() || (emitting && (!physics || mFlexSettings.HasSameAllocation(physics->GetFlexSettings()))))
 		{
 			mpFlex->ClearFluid();
 			return;
 		}
 
 		mpFlex.reset();
-		// A fluid-only world can use the saved allocation on its next emission.
-		// Cached rigid samples still require the original spacing and capacity.
-		if(!mpFlexBindings && mpWorld && mpWorld->GetPhysics())
-			mFlexSettings.CopyAllocationFrom(mpWorld->GetPhysics()->GetFlexSettings());
+		if(physics) mFlexSettings.CopyAllocationFrom(physics->GetFlexSettings());
+		if(emitting) mpFlex = iFlexWorld::Create(mFlexSettings);
 	}
 
 	cMeshEntity* iPhysicsWorld::CreateFlexRigid(const tString& name, cMesh* mesh, const cMatrixf& transform,
@@ -559,6 +601,7 @@ namespace hpl {
 	
 	void iPhysicsWorld::DestroyAll()
 	{
+		mpFlexFlows.reset();
 		mpFlexBindings.reset();
 		mpFlex.reset();
 		STLDeleteAll(mlstCharBodies);

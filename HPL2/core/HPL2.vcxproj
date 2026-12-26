@@ -298,6 +298,7 @@
     <ClInclude Include="include\physics\PhysicsMaterial.h" />
     <ClInclude Include="include\physics\PhysicsRope.h" />
     <ClInclude Include="include\physics\PhysicsTypes.h" />
+    <ClInclude Include="include\physics\FlexArea.h" />
     <ClInclude Include="include\physics\PhysicsWorld.h" />
     <ClInclude Include="include\physics\SurfaceData.h" />
     <ClInclude Include="include\physics\VerletParticle.h" />
@@ -418,6 +419,7 @@
     <ClInclude Include="include\resources\ResourceLoader.h" />
     <ClInclude Include="include\resources\ResourceLoaderHandler.h" />
     <ClInclude Include="include\resources\ResourceManager.h" />
+    <ClInclude Include="include\resources\FlexConfig.h" />
     <ClInclude Include="include\resources\Resources.h" />
     <ClInclude Include="include\resources\ResourcesTypes.h" />
     <ClInclude Include="include\resources\ScriptManager.h" />
@@ -459,6 +461,7 @@
     <ClInclude Include="include\gui\GuiMaterial.h" />
     <ClInclude Include="include\gui\GuiMaterialBasicTypes.h" />
     <ClInclude Include="include\gui\GuiPopUp.h" />
+    <ClInclude Include="include\gui\FlexSettingsPanel.h" />
     <ClInclude Include="include\gui\GuiPopUpColorPicker.h" />
     <ClInclude Include="include\gui\GuiPopUpFilePicker.h" />
     <ClInclude Include="include\gui\GuiPopUpMessageBox.h" />
@@ -610,6 +613,7 @@
     <ClCompile Include="sources\physics\PhysicsJointScrew.cpp" />
     <ClCompile Include="sources\physics\PhysicsJointSlider.cpp" />
     <ClCompile Include="sources\physics\PhysicsRope.cpp" />
+    <ClCompile Include="sources\physics\FlexArea.cpp" />
     <ClCompile Include="sources\physics\PhysicsWorld.cpp" />
     <ClCompile Include="sources\physics\SurfaceData.cpp" />
     <ClCompile Include="sources\physics\VerletParticle.cpp" />
@@ -732,6 +736,7 @@
     <ClCompile Include="sources\resources\ResourceLoader.cpp" />
     <ClCompile Include="sources\resources\ResourceLoaderHandler.cpp" />
     <ClCompile Include="sources\resources\ResourceManager.cpp" />
+    <ClCompile Include="sources\resources\FlexConfig.cpp" />
     <ClCompile Include="sources\resources\Resources.cpp" />
     <ClCompile Include="sources\resources\ScriptManager.cpp" />
     <ClCompile Include="sources\resources\SoundEntityManager.cpp" />
@@ -761,6 +766,7 @@
     <ClCompile Include="sources\gui\GuiGfxElement.cpp" />
     <ClCompile Include="sources\gui\GuiMaterialBasicTypes.cpp" />
     <ClCompile Include="sources\gui\GuiPopUp.cpp" />
+    <ClCompile Include="sources\gui\FlexSettingsPanel.cpp" />
     <ClCompile Include="sources\gui\GuiPopUpColorPicker.cpp" />
     <ClCompile Include="sources\gui\GuiPopUpFilePicker.cpp" />
     <ClCompile Include="sources\gui\GuiPopUpMessageBox.cpp" />

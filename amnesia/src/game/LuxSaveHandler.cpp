@@ -436,12 +436,12 @@ void cLuxSaveHandler::LoadSaveGameData(cLuxSaveGame_SaveData *apSave)
 	//Clear current
 	else
 	{
-		// Same-map quickloads reuse the physics world. Fluid is transient.
-		pCurrentMap->GetPhysicsWorld()->ClearFlexParticles();
 		pCurrentMap->GetWorld()->DestroyAllSoundEntities();
 		pCurrentMap->GetWorld()->DestroyAllParticleSystems();
 
+		// Unregister old inflows before clearing transient fluid on same-map loads.
 		pCurrentMap->DestroyAllEntities();
+		pCurrentMap->GetPhysicsWorld()->ClearFlexParticles();
 		
 		//Destroy all to be destroyed particle systems
 		cParticleSystemIterator partIt = pCurrentMap->GetWorld()->GetParticleSystemIterator();
@@ -460,6 +460,7 @@ void cLuxSaveHandler::LoadSaveGameData(cLuxSaveGame_SaveData *apSave)
 	///////////////////
 	// Load save data
 	apSave->mMap.ToMap(pCurrentMap);
+	gpBase->mpMapHandler->PrepareFlexRenderer();
 	apSave->mHintHandler.ToHintHandler(pCurrentMap, gpBase->mpHintHandler);
 	apSave->mPlayer.ToPlayer(pCurrentMap, gpBase->mpPlayer);
 	apSave->mInventory.ToInventory(pCurrentMap, gpBase->mpInventory);

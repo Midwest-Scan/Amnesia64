@@ -155,6 +155,7 @@ enum eLuxAreaType
 	eLuxAreaType_Examine,
 	eLuxAreaType_Sign,
 	eLuxAreaType_SlimeDamage,
+	eLuxAreaType_Flex,
 
 	eLuxAreaType_LastEnum
 };

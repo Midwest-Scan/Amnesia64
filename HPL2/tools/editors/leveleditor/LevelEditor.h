@@ -21,6 +21,7 @@
 #define LEVEL_EDITOR_H
 
 #include "hpl.h"
+#include "gui/FlexSettingsPanel.h"
 
 using namespace hpl;
 
@@ -170,6 +171,7 @@ protected:
 
 	void OnInit();
 	void OnInitInput();
+	bool OnModalInput() override;
 	void OnInitLayout();
 
 	void OnLoadConfig();
@@ -205,6 +207,9 @@ protected:
 	cWidgetMenuItem* mpMainMenuSearch;
 	cWidgetMenuItem* mpMainMenuGroup;
 	cWidgetMenuItem* mpMainMenuLevelSettings;
+	cWidgetMenuItem* mpMainMenuFlexSettings;
+	cConfigFile* mpFlexConfig = NULL;
+	cFlexSettingsPanel* mpFlexPanel = NULL;
 	cWidgetMenuItem* mpMainMenuOptions;
 	cWidgetMenuItem* mpMainMenuCompound;
 

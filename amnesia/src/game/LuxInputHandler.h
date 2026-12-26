@@ -66,7 +66,7 @@ typedef tLuxInputVec::iterator	tLuxInputVecIt;
 //----------------------------------------------
 
 class cLuxPlayer;
-class cLuxFlexMenu;
+namespace hpl { class cFlexSettingsPanel; }
 
 //----------------------------------------------
 
@@ -83,6 +83,8 @@ public:
 	void OnStart();
 	void Update(float afTimeStep);
 	void Reset();
+	// The settings panel borrows the current map's physics world.
+	void DestroyWorldEntities(cLuxMap*) override { CloseFlexMenu(); }
 	void OnPostRender(float afFrameTime);
 
 	tWString GetInputName(const tString& asActionName);
@@ -164,7 +166,8 @@ private:
 	cInput *mpInput;
 
 	cLuxPlayer *mpPlayer;
-	cLuxFlexMenu* mpFlexMenu = NULL;
+	cFlexSettingsPanel* mpFlexMenu = NULL;
+	bool mbFlexMouseReleased = false;
 
 	eLuxInputState mState;
 

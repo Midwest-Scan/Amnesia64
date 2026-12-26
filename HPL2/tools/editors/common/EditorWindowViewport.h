@@ -87,6 +87,7 @@ public:
 
 	void SetFocused(bool abX);
 	bool IsFocused();
+	void ShowWarnings(const tWStringVec& avWarnings);
 
 	void SetDrawGrid(bool abX) { mbDrawGrid = abX; }
 	bool GetDrawGrid() { return mbDrawGrid; }
@@ -182,6 +183,8 @@ protected:
 
 	// Layout specific
 	cWidgetLabel* mpPresetLabel;
+	tWStringVec mvWarnings;
+	unsigned long mlWarningStart = 0;
 
 	cGuiGfxElement* mpGfxRedFrame;
 	cGuiGfxElement* mpGfxPointerTumble;

@@ -18,6 +18,7 @@
  */
 
 #include "LuxJournal.h"
+#include "resources/FlexConfig.h"
 
 #include "LuxMapHandler.h"
 #include "LuxInputHandler.h"
@@ -704,7 +705,7 @@ cLuxNote* cLuxJournal::AddNote(const tString& asNameAndTextEntry, const tString&
 			}
 			
 			gpBase->mpMainConfig->SetBool("Main", "MasterArchivis_TDD", true);
-			gpBase->mpMainConfig->Save();
+			FlexConfig::SaveMain(gpBase->mpMainConfig);
 		}
 	}
 	if(gpBase->msGameName == "Amnesia - Justine -")
@@ -717,7 +718,7 @@ cLuxNote* cLuxJournal::AddNote(const tString& asNameAndTextEntry, const tString&
 			}
 			
 			gpBase->mpMainConfig->SetBool("Main", "MasterArchivis_Justine", true);
-			gpBase->mpMainConfig->Save();
+			FlexConfig::SaveMain(gpBase->mpMainConfig);
 		}
 	}
 

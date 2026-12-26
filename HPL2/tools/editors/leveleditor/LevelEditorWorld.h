@@ -58,6 +58,7 @@ public:
 	cXmlElement* GetWorldObjectsElement(cXmlElement* apWorldDataElement);
 	void LoadWorldObjects(cXmlElement* apWorldObjectsElement);
 
+	bool Save(iXmlDocument* apXmlDoc) override;
 	cXmlElement* CreateWorldDataElement(iXmlDocument* apXmlDoc);
 	cXmlElement* CreateWorldObjectsElement(cXmlElement* apWorldDataElement);
 	void SaveWorldObjects(cXmlElement* apWorldObjectsElement, tEntityWrapperList& alstEnts);

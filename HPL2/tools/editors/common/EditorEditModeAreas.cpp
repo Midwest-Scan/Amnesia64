@@ -130,6 +130,33 @@ bool cEditorEditModeAreas::SetUpCreationData(iEntityWrapperData* apData)
 void cEditorEditModeAreas::CreateTypes()
 {
 	cEditorUserClassDefinition* pDef = mpEditor->GetClassDefinitionManager()->GetDefinition(eUserClassDefinition_Area);
+	// Register alongside AreaTypes.cfg so existing installations need no data patch.
+	if(!pDef->GetType("FleX"))
+	{
+		cXmlElement type("Type", NULL);
+		type.SetAttributeString("Name", "FleX");
+		cXmlElement* pColor = type.CreateChildElement("EditorSetupVars")->CreateChildElement("Var");
+		pColor->SetAttributeString("Name", "Color");
+		pColor->SetAttributeString("Type", "Color");
+		pColor->SetAttributeString("Value", "0.1 0.75 1 1");
+
+		cXmlElement* pVars = type.CreateChildElement("Vars");
+		cXmlElement* pBehavior = pVars->CreateChildElement("Var");
+		pBehavior->SetAttributeString("Name", "FlowBehavior");
+		pBehavior->SetAttributeString("Type", "Enum");
+		pBehavior->SetAttributeString("DefaultValue", "Geometry");
+		pBehavior->SetAttributeString("Description", "Fill once, emit from the local +Z face, or remove fluid inside the box.");
+		for(const char* name : {"Geometry", "Inflow", "Outflow"})
+			pBehavior->CreateChildElement("EnumValue")->SetAttributeString("Name", name);
+
+		cXmlElement* pSpeed = pVars->CreateChildElement("Var");
+		pSpeed->SetAttributeString("Name", "InitialVelocity");
+		pSpeed->SetAttributeString("Type", "Float");
+		pSpeed->SetAttributeString("DefaultValue", "0");
+		pSpeed->SetAttributeString("Description", "Speed along local +Z in m/s. Rotate the area to aim. Inflow speed also controls the flow rate.");
+		pDef->AddType(&type);
+	}
+
 	for(int i=0;i<pDef->GetTypeNum();++i)
 	{
 		// Area types do not have subtypes.

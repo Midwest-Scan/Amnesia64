@@ -12,6 +12,7 @@
 #include "physics/PhysicsBody.h"
 #include "physics/PhysicsWorld.h"
 #include "FlexRuntime.h"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -70,6 +71,41 @@ namespace flex {
 	{
 		return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 	}
+
+	// Intersect the whole step with the oriented box. A point test alone
+	// lets fast particles pass straight through a thin drain.
+	struct cDrain
+	{
+		cMatrixf inverse;
+		cVector3f half;
+
+		bool operator==(const cDrain& other) const
+		{
+			return inverse == other.inverse && half == other.half;
+		}
+
+		bool Intersects(const cVector3f& start, const cVector3f& end) const
+		{
+			const cVector3f a = cMath::MatrixMul(inverse, start);
+			const cVector3f b = cMath::MatrixMul(inverse, end);
+			float enter = 0, exit = 1;
+			for(int i = 0; i < 3; ++i)
+			{
+				const float lo = (std::min)(a.v[i], b.v[i]);
+				const float hi = (std::max)(a.v[i], b.v[i]);
+				const float h = half.v[i];
+				if(lo > h || hi < -h) return false;
+				if(lo >= -h && hi <= h) continue;
+				const float delta = b.v[i] - a.v[i];
+				float t0 = (-h - a.v[i]) / delta, t1 = (h - a.v[i]) / delta;
+				if(t0 > t1) std::swap(t0, t1);
+				enter = (std::max)(enter, t0);
+				exit = (std::min)(exit, t1);
+				if(enter > exit) return false;
+			}
+			return true;
+		}
+	};
 
 	// FleX stores a unit direction in xyz and a world-space semi-axis length
 	// in w. The shader inverts this basis, so reject degenerate samples.
@@ -142,11 +178,14 @@ namespace flex {
 			if(!mpSolver || !mReadback.Reserve(*mpApi, mlMaxParticles)) return false;
 
 			// In metres. Leave numPlanes zero: even the floor comes from Newton.
-			mParams.radius = settings.mfRadius;
+			// At exactly equal radii FleX 1.2 can produce NaNs on regular
+			// fluid grids. Leave a tiny margin in the neighbor search only,
+			// preserving the spacing used by the editor and rigid samples.
+			mParams.radius = (std::max)(settings.mfRadius, settings.GetSpacing() / 0.9999f);
 			mParams.fluidRestDistance = mParams.solidRestDistance = settings.GetSpacing();
 			mParams.collisionDistance = settings.GetCollisionDistance();
 			mParams.shapeCollisionMargin = 0.5f * mParams.collisionDistance;
-			mParams.maxSpeed = 15;
+			mParams.maxSpeed = cFlexArea::MaxSpeed;
 			mParams.maxAcceleration = 100;
 			mParams.buoyancy = 1;
 			mParams.solidPressure = 1;
@@ -171,8 +210,7 @@ namespace flex {
 			const int count = side * side * side;
 
 			const float spacing = mParams.fluidRestDistance;
-			// Match the rigid bodies' kg units at a reference density of 1000 kg/m^3.
-			const float invMass = 1.0f / (1000.0f * spacing * spacing * spacing);
+			const float invMass = FluidInvMass();
 			const cVector3f origin = center - cVector3f(0.5f * (side - 1) * spacing);
 			std::vector<cFloat4> positions;
 			positions.reserve(count);
@@ -194,6 +232,7 @@ namespace flex {
 		{
 			mlPending = mlSurfacePending = 0;
 			mvParticles.clear();
+			mvPrevious.clear();
 			mvSurface.clear();
 		}
 
@@ -327,12 +366,7 @@ namespace flex {
 			{
 				// Rigid particles occupy a packed suffix. Move surviving particles
 				// up over the hole on the GPU, preserving positions AND velocities.
-				const NvFlexCopyDesc read = {first, 0, hole - first};
-				const NvFlexCopyDesc write = {0, first + count, hole - first};
-				mpApi->GetParticles(mpSolver, mMovePositions.Get(), &read);
-				mpApi->GetVelocities(mpSolver, mMoveVelocities.Get(), &read);
-				mpApi->SetParticles(mpSolver, mMovePositions.Get(), &write);
-				mpApi->SetVelocities(mpSolver, mMoveVelocities.Get(), &write);
+				MoveParticles(first, first + count, hole - first);
 				for(auto& entry : mRigids)
 					if(entry.second.first < hole) entry.second.first += count;
 			}
@@ -341,7 +375,7 @@ namespace flex {
 			mbRigidsDirty = true;
 		}
 
-		bool Update(iPhysicsWorld& world, float dt) override
+		bool Update(iPhysicsWorld& world, float dt, cFlexFlows* flows) override
 		{
 			const auto& settings = world.GetFlexSettings();
 			dt *= settings.mfTimeScale;
@@ -352,7 +386,17 @@ namespace flex {
 				mbWasPaused = true;
 				return true;
 			}
-			if(mvParticles.empty() && !HasRigids()) return true;
+			if((flows || !mvDrains.empty()) && !DrainFluid(flows)) return false;
+			if(flows && !UpdateFlows(*flows, dt)) return false;
+			if(mvDrains.empty()) mvPrevious.clear();
+			else mvPrevious = mvParticles;
+
+			if(mvParticles.empty() && !HasRigids())
+			{
+				// Newton can keep moving while a drained solver waits for a new source.
+				mbWasPaused = true;
+				return true;
+			}
 			if(mbRigidsDirty && !SyncRigids()) return false;
 			if(!SyncBodies(world)) return false;
 			mpApi->SetActiveCount(mpSolver, mlRigidParticles + static_cast<int>(mvParticles.size()));
@@ -372,8 +416,7 @@ namespace flex {
 			mpApi->SetParams(mpSolver, &mParams);
 			mpApi->UpdateSolver(mpSolver, dt, settings.mlSubsteps, false);
 
-			// Only poses are needed every physics tick. Fluid readback can
-			// wait until the next rendered frame.
+			// Queue fluid readback for the next frame or area operation.
 			if(HasRigids())
 				mpApi->GetRigids(mpSolver, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 					mRigidRotations.buffer.Get(), mRigidTranslations.buffer.Get());
@@ -456,6 +499,198 @@ namespace flex {
 		}
 
 	private:
+		void MoveParticles(int from, int to, int count)
+		{
+			const NvFlexCopyDesc read = {from, 0, count}, write = {0, to, count};
+			mpApi->GetParticles(mpSolver, mMovePositions.Get(), &read);
+			mpApi->GetVelocities(mpSolver, mMoveVelocities.Get(), &read);
+			mpApi->SetParticles(mpSolver, mMovePositions.Get(), &write);
+			mpApi->SetVelocities(mpSolver, mMoveVelocities.Get(), &write);
+		}
+
+		float FluidInvMass() const
+		{
+			// Match the rigid bodies' kg units at a density of 1000 kg/m^3.
+			const float s = mParams.fluidRestDistance;
+			return 1.0f / (1000.0f * s * s * s);
+		}
+
+		static bool Drained(const std::vector<cDrain>& drains, const cVector3f& start, const cVector3f& end)
+		{
+			for(const auto& drain : drains)
+				if(drain.Intersects(start, end)) return true;
+			return false;
+		}
+
+		bool DrainFluid(const cFlexFlows* flows)
+		{
+			// Readback describes the step just completed. A script may have
+			// moved, enabled or removed a drain since that step began.
+			mvLastDrains.swap(mvDrains);
+			mvDrains.clear();
+			if(flows)
+			{
+				for(const auto& entry : flows->areas)
+				{
+					const auto& area = entry.second.area;
+					if(area.mBehavior == eFlexFlowBehavior_Outflow)
+						mvDrains.push_back({cMath::MatrixInverse(area.mtxTransform), area.mvSize * 0.5f});
+				}
+			}
+			if(mvDrains.empty() && mvPrevious.empty()) return true;
+			const bool changed = mvLastDrains != mvDrains;
+			const int count = static_cast<int>(GetParticles().size());
+			if(mlPending) return false;
+			mvRemoved.resize(count);
+			int remaining = count;
+			for(int i = 0; i < count; ++i)
+			{
+				const auto& p = mvParticles[i];
+				const bool swept = i < static_cast<int>(mvPrevious.size());
+				// New drains only see the current point. An unchanged drain
+				// already tested that point as the end of the sweep.
+				mvRemoved[i] = (swept && Drained(mvLastDrains, mvPrevious[i], p)) ||
+					((!swept || changed) && Drained(mvDrains, p, p));
+				remaining -= mvRemoved[i];
+			}
+			if(remaining == count) return true;
+
+			// Fill only the holes in the surviving prefix. Move contiguous
+			// runs on-device so we never read velocities back or touch rigids.
+			int tail = remaining;
+			for(int i = 0; i < remaining; )
+			{
+				if(!mvRemoved[i]) { ++i; continue; }
+				while(tail < count && mvRemoved[tail]) ++tail;
+				if(tail == count) return false;
+				int run = 1;
+				while(i + run < remaining && tail + run < count && mvRemoved[i + run] && !mvRemoved[tail + run]) ++run;
+				if(!mMovePositions.Reserve(*mpApi, mlMaxParticles) ||
+					!mMoveVelocities.Reserve(*mpApi, mlMaxParticles)) return false;
+				MoveParticles(tail, i, run);
+				std::copy_n(mvParticles.begin() + tail, run, mvParticles.begin() + i);
+				tail += run;
+				i += run;
+			}
+			mvParticles.resize(remaining);
+			mvSurface.clear();
+			mlSurfacePending = 0;
+			return true;
+		}
+
+		// Mark lattice sites that would spawn on top of an existing sample.
+		// Projecting into the source grid keeps this linear in particle count,
+		// even for a blocked outlet covering thousands of sites.
+		void MarkOccupied(const cMatrixf& inverse, const cVector3f& origin, const cVector3l& count)
+		{
+			const float spacing = mParams.fluidRestDistance;
+			auto mark = [&](const cVector3f& p)
+			{
+				const auto q = (cMath::MatrixMul(inverse, p) - origin) / spacing;
+				int index[3];
+				float distance2 = 0;
+				for(int i = 0; i < 3; ++i)
+				{
+					const float f = q.v[i];
+					if(!(f > -0.5f && f < count.v[i] - 0.5f)) return;
+					index[i] = static_cast<int>(f + 0.5f);
+					const float delta = f - index[i];
+					distance2 += delta * delta;
+				}
+				if(distance2 < 0.25f)
+					mvOccupied[(index[2] * count.y + index[1]) * count.x + index[0]] = 1;
+			};
+			for(const auto& p : mvParticles) mark(p);
+			for(const auto& p : mvNewParticles) mark(cVector3f(p.x, p.y, p.z));
+			for(const auto& entry : mRigids)
+			{
+				const auto& rigid = entry.second;
+				for(const auto& v : rigid.rest)
+					mark(cMath::MatrixMul(rigid.transform, rigid.center + cVector3f(v.x, v.y, v.z)));
+			}
+		}
+
+		bool QueueFlow(int id, cFlexFlows::cFlow& flow, float dt)
+		{
+			const auto& area = flow.area;
+			const bool inflow = area.mBehavior == eFlexFlowBehavior_Inflow;
+			const float spacing = mParams.fluidRestDistance;
+			const int available = mlMaxParticles - mlRigidParticles -
+				static_cast<int>(mvParticles.size() + mvNewParticles.size());
+			double layers = 1;
+			if(inflow)
+			{
+				// Consume whole layers even at capacity or behind an obstruction.
+				// Keep only the fractional distance for the next running step.
+				flow.distance += double(area.mfInitialVelocity) * dt;
+				layers = std::floor(flow.distance / spacing);
+				flow.distance -= layers * spacing;
+				if(layers < 1 || !available) return true;
+			}
+			else
+			{
+				if(flow.seeded) return true;
+				flow.seeded = true;
+			}
+
+			const cFlexGrid grid(area, spacing);
+			const uint64_t sites = grid.GetCount();
+			if(!sites || sites > static_cast<uint64_t>(available))
+			{
+				if(!inflow)
+					Warning("FleX Geometry %d skipped (%llu particles, %d available).\n",
+						id, static_cast<unsigned long long>(sites), available);
+				return true;
+			}
+
+			cVector3l count = grid.mvCount;
+			cVector3f origin = grid.GetLocalPosition(0, 0, 0);
+			if(inflow)
+			{
+				count.z = static_cast<int>((std::min)(layers, double(available / sites)));
+				origin.z += static_cast<float>(flow.distance);
+			}
+			GetParticles();
+			if(mlPending) return false;
+			mvOccupied.assign(count.x * count.y * count.z, 0);
+			MarkOccupied(cMath::MatrixInverse(area.mtxTransform), origin, count);
+			const cVector3f v = area.GetVelocity();
+			const float invMass = FluidInvMass();
+			int index = 0;
+			for(int z = 0; z < count.z; ++z)
+			for(int y = 0; y < count.y; ++y)
+			for(int x = 0; x < count.x; ++x, ++index)
+			{
+				if(mvOccupied[index]) continue;
+				const cVector3f local = origin + cVector3f(float(x), float(y), float(z)) * spacing;
+				const cVector3f p = cMath::MatrixMul(area.mtxTransform, local);
+				const cVector3f start = inflow ?
+					cMath::MatrixMul(area.mtxTransform, grid.GetLocalPosition(x, y, 0)) : p;
+				if(!Finite(p) || Drained(mvDrains, start, p)) continue;
+				mvNewParticles.push_back({p.x, p.y, p.z, invMass});
+				mvNewVelocities.push_back({v.x, v.y, v.z});
+			}
+			return true;
+		}
+
+		bool UpdateFlows(cFlexFlows& flows, float dt)
+		{
+			// Give the one-time fill priority. All sources share one upload.
+			mvNewParticles.clear();
+			mvNewVelocities.clear();
+			for(auto behavior : {eFlexFlowBehavior_Geometry, eFlexFlowBehavior_Inflow})
+			for(auto& entry : flows.areas)
+				if(entry.second.area.mBehavior == behavior && !QueueFlow(entry.first, entry.second, dt))
+					return false;
+
+			if(!mvNewParticles.empty())
+			{
+				if(!SpawnBatch(static_cast<int>(mvParticles.size()), mvNewParticles, mvNewVelocities)) return false;
+				for(const auto& p : mvNewParticles) mvParticles.emplace_back(p.x, p.y, p.z);
+			}
+			return true;
+		}
+
 		void PrepareSurface(const cFlexSettings& settings)
 		{
 			mParams.smoothing = mParams.anisotropyScale = 0;
@@ -511,8 +746,13 @@ namespace flex {
 
 		bool Spawn(int first, const std::vector<cFloat4>& positions, cFloat3 velocity)
 		{
+			return SpawnBatch(first, positions, std::vector<cFloat3>(positions.size(), velocity));
+		}
+
+		bool SpawnBatch(int first, const std::vector<cFloat4>& positions, const std::vector<cFloat3>& velocities)
+		{
 			const int count = static_cast<int>(positions.size());
-			if(!mSpawn.Write(*mpApi, positions) || !mVelocity.Write(*mpApi, std::vector<cFloat3>(count, velocity)))
+			if(!mSpawn.Write(*mpApi, positions) || !mVelocity.Write(*mpApi, velocities))
 				return false;
 			const NvFlexCopyDesc range = {0, first, count};
 			mpApi->SetParticles(mpSolver, mSpawn.Get(), &range);
@@ -761,6 +1001,11 @@ namespace flex {
 		NvFlexSolver* mpSolver = nullptr;
 		NvFlexParams mParams = {};
 		std::vector<cVector3f> mvParticles;
+		std::vector<cDrain> mvDrains, mvLastDrains;
+		std::vector<cVector3f> mvPrevious;
+		std::vector<unsigned char> mvRemoved, mvOccupied;
+		std::vector<cFloat4> mvNewParticles;
+		std::vector<cFloat3> mvNewVelocities;
 		int mlPending = 0;
 		std::vector<cFlexSurfaceParticle> mvSurface;
 		int mlSurfacePending = 0;

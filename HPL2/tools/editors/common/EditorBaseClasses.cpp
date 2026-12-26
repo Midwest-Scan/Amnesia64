@@ -1271,6 +1271,9 @@ void iEditorBase::Update(float afTimeStep)
 	while(pKB->KeyIsReleased())
 		bKeyProcessed = pGui->SendKeyRelease(pKB->GetReleasedKey());
 
+	// A separate GUI set may own the keyboard and mouse for this update.
+	if(OnModalInput()) return;
+
 	////////////////////////////////////////////////////////////////////
 	// Update Mouse position in the 3D scene
 	if(mpFocusedViewport)
