@@ -6,6 +6,7 @@
 #ifdef HPL_USE_FLEX
 
 #include "impl/FlexGeometryNewton.h"
+#include "impl/FlexMesh.h"
 #include "math/Math.h"
 #include "math/Quaternion.h"
 #include "physics/CharacterBody.h"
@@ -56,6 +57,25 @@ namespace flex {
 		bool movedLastTick = false;
 	};
 
+	// Each solid occupies one range of unique particles. A rigid uses one
+	// shape constraint, while a soft body shares particles across clusters.
+	struct cSoft
+	{
+		std::vector<cVector3f> centers;
+		std::vector<std::vector<int>> clusters;
+		std::vector<cMatrixf> poses;
+		std::vector<int> nearest;
+		int root = 0;
+		int grip = -1;
+
+		void Reset(const cMatrixf& transform)
+		{
+			poses.assign(centers.size(), transform);
+			for(size_t i = 0; i < centers.size(); ++i)
+				poses[i].SetTranslation(cMath::MatrixMul(transform, centers[i]));
+		}
+	};
+
 	struct cRigid
 	{
 		int first;
@@ -65,6 +85,21 @@ namespace flex {
 		cMatrixf inertia = cMatrixf::Zero;
 		cVector3f linear, angular;
 		std::vector<cFloat3> rest;
+		std::unique_ptr<cSoft> soft;
+
+		cMatrixf MotionFrame() const
+		{
+			if(soft && soft->grip >= 0) return soft->poses[soft->grip];
+			cMatrixf frame = transform;
+			frame.SetTranslation(cMath::MatrixMul(transform, center));
+			return frame;
+		}
+
+		cVector3f RestPoint(int i) const
+		{
+			const auto& p = rest[i];
+			return center + cVector3f(p.x, p.y, p.z);
+		}
 	};
 
 	static bool Finite(const cVector3f& v)
@@ -382,6 +417,50 @@ namespace flex {
 			return handle;
 		}
 
+		int AddSoft(const cFlexSoftMesh& mesh, const cMatrixf& transform, float mass, float stiffness) override
+		{
+			if(mesh.clusters.size() < 2 || mesh.clusters.size() != mesh.centers.size() ||
+				mesh.particles.size() > mlMaxParticles - ActiveParticleCount()) return 0;
+			auto soft = std::make_unique<cSoft>();
+			soft->nearest.assign(mesh.particles.size(), -1);
+			// Remember one nearby frame per sample for inlet occupancy tests.
+			for(int i = 0; i < static_cast<int>(mesh.clusters.size()); ++i)
+			{
+				if(mesh.clusters[i].size() < 4 || mesh.clusters[i].size() > mesh.particles.size() ||
+					!Finite(mesh.centers[i])) return 0;
+				int previous = -1;
+				for(int j : mesh.clusters[i])
+				{
+					if(j <= previous || j >= static_cast<int>(mesh.particles.size())) return 0;
+					previous = j;
+					int& closest = soft->nearest[j];
+					const auto& p = mesh.particles[j];
+					if(closest < 0 || (p - mesh.centers[i]).SqrLength() < (p - mesh.centers[closest]).SqrLength())
+						closest = i;
+				}
+			}
+			if(std::find(soft->nearest.begin(), soft->nearest.end(), -1) != soft->nearest.end()) return 0;
+			const int handle = AddRigid(mesh.particles, transform, mass, stiffness);
+			if(!handle) return 0;
+			auto& body = mRigids.at(handle);
+			soft->centers = mesh.centers;
+			soft->clusters = mesh.clusters;
+			// Keep the mesh pivot and save pose tied to a central cluster, even
+			// when the player grips a limb. Skinning uses all the solved frames.
+			for(int i = 1; i < static_cast<int>(soft->centers.size()); ++i)
+				if((soft->centers[i] - body.center).SqrLength() < (soft->centers[soft->root] - body.center).SqrLength())
+					soft->root = i;
+			soft->Reset(transform);
+			body.soft = std::move(soft);
+			return handle;
+		}
+
+		const std::vector<cMatrixf>* GetClusterPoses(int handle) const override
+		{
+			auto it = mRigids.find(handle);
+			return it != mRigids.end() && it->second.soft ? &it->second.soft->poses : nullptr;
+		}
+
 		bool ResetRigid(int handle, const cMatrixf& transform) override
 		{
 			auto it = mRigids.find(handle);
@@ -403,10 +482,9 @@ namespace flex {
 			auto it = mRigids.find(handle);
 			if(it == mRigids.end()) return false;
 			const cRigid& rigid = it->second;
-			const cMatrixf rotation = rigid.transform.GetRotation();
+			motion.mtxTransform = rigid.MotionFrame();
+			const cMatrixf rotation = motion.mtxTransform.GetRotation();
 			motion.mfMass = static_cast<float>(rigid.rest.size()) / rigid.invMass;
-			motion.mtxTransform = rotation;
-			motion.mtxTransform.SetTranslation(cMath::MatrixMul(rigid.transform, rigid.center));
 			motion.mvLinearVelocity = rigid.linear;
 			motion.mvAngularVelocity = rigid.angular;
 			motion.mtxInertia = cMath::MatrixMul(cMath::MatrixMul(rotation, rigid.inertia), rotation.GetTranspose());
@@ -418,7 +496,9 @@ namespace flex {
 			auto it = mRigids.find(handle);
 			if(it == mRigids.end() || !Finite(linear) || !Finite(angular)) return false;
 			cRigid& rigid = it->second;
-			const int count = static_cast<int>(rigid.rest.size());
+			const auto* soft = rigid.soft.get();
+			const auto* grip = soft && soft->grip >= 0 ? &soft->clusters[soft->grip] : nullptr;
+			const int count = static_cast<int>(grip ? grip->size() : rigid.rest.size());
 			if(!mVelocity.Reserve(*mpApi, count)) return false;
 			cFloat3* velocities = mVelocity.Map();
 			if(!velocities) return false;
@@ -427,7 +507,9 @@ namespace flex {
 			for(int i = 0; i < count; ++i)
 			{
 				const auto& p = rigid.rest[i];
-				const auto r = cMath::MatrixMul3x3(rigid.transform, cVector3f(p.x, p.y, p.z));
+				const auto r = grip ? cMath::MatrixMul3x3(soft->poses[soft->grip],
+					rigid.RestPoint((*grip)[i]) - soft->centers[soft->grip])
+					: cMath::MatrixMul3x3(rigid.transform, cVector3f(p.x, p.y, p.z));
 				const auto v = linear + cMath::Vector3Cross(angular, r);
 				if(!Finite(v))
 				{
@@ -437,18 +519,40 @@ namespace flex {
 				velocities[i] = {v.x, v.y, v.z};
 			}
 			mVelocity.Unmap();
-			const NvFlexCopyDesc range = {0, rigid.first, count};
-			mpApi->SetVelocities(mpSolver, mVelocity.Get(), &range);
+			// Only the picked cluster follows the controller. The rest of the
+			// mesh can bend under gravity or collide with the world while held.
+			for(int i = 0; i < count; )
+			{
+				int run = grip ? 1 : count;
+				while(grip && i + run < count && (*grip)[i + run] == (*grip)[i] + run) ++run;
+				const NvFlexCopyDesc range = {i, rigid.first + (grip ? (*grip)[i] : 0), run};
+				mpApi->SetVelocities(mpSolver, mVelocity.Get(), &range);
+				i += run;
+			}
 			rigid.linear = linear;
 			rigid.angular = angular;
 			return true;
 		}
 
-		bool SetHeldRigid(int handle, iCharacterBody* player) override
+		bool SetHeldRigid(int handle, iCharacterBody* player, const cVector3f* hit = nullptr) override
 		{
-			if(handle && !mvHeldFluid.empty()) return false;
+			if((handle && !mvHeldFluid.empty()) || (hit && !Finite(*hit))) return false;
 			if(handle ? (!player || mRigids.find(handle) == mRigids.end()) : player != nullptr) return false;
 			if(mlHeldRigid == handle && mpHolder == player) return true;
+			if(mlHeldRigid)
+			{
+				auto& held = mRigids.at(mlHeldRigid);
+				if(held.soft) held.soft->grip = -1;
+			}
+			if(handle && mRigids.at(handle).soft)
+			{
+				auto& soft = *mRigids.at(handle).soft;
+				soft.grip = soft.root;
+				if(hit)
+					for(int i = 0; i < static_cast<int>(soft.poses.size()); ++i)
+						if((soft.poses[i].GetTranslation() - *hit).SqrLength() <
+							(soft.poses[soft.grip].GetTranslation() - *hit).SqrLength()) soft.grip = i;
+			}
 			mlHeldRigid = handle;
 			mpHolder = player;
 			mbRigidsDirty = mbDirty = true;
@@ -946,8 +1050,16 @@ namespace flex {
 			for(const auto& entry : mRigids)
 			{
 				const auto& rigid = entry.second;
-				for(const auto& v : rigid.rest)
-					mark(cMath::MatrixMul(rigid.transform, rigid.center + cVector3f(v.x, v.y, v.z)));
+				for(int i = 0; i < static_cast<int>(rigid.rest.size()); ++i)
+				{
+					const auto p = rigid.RestPoint(i);
+					if(!rigid.soft) mark(cMath::MatrixMul(rigid.transform, p));
+					else
+					{
+						const int j = rigid.soft->nearest[i];
+						mark(cMath::MatrixMul(rigid.soft->poses[j], p - rigid.soft->centers[j]));
+					}
+				}
 			}
 		}
 
@@ -1145,6 +1257,7 @@ namespace flex {
 			}
 			if(!Spawn(rigid.first, positions, {})) return false;
 			rigid.transform = transform;
+			if(rigid.soft) rigid.soft->Reset(transform);
 			rigid.linear = rigid.angular = cVector3f(0);
 			mbRigidsDirty = true;
 			return true;
@@ -1175,29 +1288,65 @@ namespace flex {
 			for(int i = 0; i < mlMaxParticles; ++i)
 				active[i] = i < mlRigidParticles ? mlMaxParticles - mlRigidParticles + i : i - mlRigidParticles;
 			std::vector<int> phases(mlMaxParticles, NvFlexMakePhase(0, eNvFlexPhaseSelfCollide | eNvFlexPhaseFluid));
+			std::vector<cFloat4> restParticles;
 			int group = 0;
 			mRigidOffsets.data.push_back(0);
+			auto finishCluster = [&](const cMatrixf& pose, float stiffness)
+			{
+				mRigidOffsets.data.push_back(static_cast<int>(mRigidIndices.data.size()));
+				mStiffness.data.push_back(stiffness);
+				mRigidRotations.data.push_back(cPose(pose).rotation);
+				const auto center = pose.GetTranslation();
+				mRigidTranslations.data.push_back({center.x, center.y, center.z});
+			};
 			for(const auto& entry : mRigids)
 			{
 				const cRigid& rigid = entry.second;
-				// Different groups collide. Particles in one rigid never collide with each other.
-				// The holder's mirrored character shape alone uses channel 1.
-				// Ordinary shapes and all other particles keep all channels.
+				// Each body has its own phase group. Soft bodies may fold onto
+				// themselves but immediate neighbours in the rest mesh must not repel.
 				const int channels = entry.first == mlHeldRigid ? eNvFlexPhaseShapeChannel0 : eNvFlexPhaseShapeChannelMask;
-				const int phase = NvFlexMakePhaseWithChannels(++group, 0, channels);
-				int index = rigid.first;
-				for(const auto& local : rigid.rest)
+				const int flags = rigid.soft ? eNvFlexPhaseSelfCollide | eNvFlexPhaseSelfCollideFilter : 0;
+				const int phase = NvFlexMakePhaseWithChannels(++group, flags, channels);
+				std::fill_n(phases.begin() + rigid.first, rigid.rest.size(), phase);
+				if(!rigid.soft)
 				{
-					phases[index] = phase;
-					mRigidIndices.data.push_back(index++);
-					mRigidRest.data.push_back(local);
+					int index = rigid.first;
+					for(const auto& local : rigid.rest)
+					{
+						mRigidIndices.data.push_back(index++);
+						mRigidRest.data.push_back(local);
+					}
+					finishCluster(rigid.MotionFrame(), rigid.stiffness);
+					continue;
 				}
-				mRigidOffsets.data.push_back(static_cast<int>(mRigidIndices.data.size()));
-				mStiffness.data.push_back(rigid.stiffness);
-				mRigidRotations.data.push_back(cPose(rigid.transform).rotation);
-				const cVector3f center = cMath::MatrixMul(rigid.transform, rigid.center);
-				mRigidTranslations.data.push_back({center.x, center.y, center.z});
+				const auto& soft = *rigid.soft;
+				if(restParticles.empty()) restParticles.resize(mlRigidParticles);
+				const int start = rigid.first - (mlMaxParticles - mlRigidParticles);
+				for(size_t i = 0; i < rigid.rest.size(); ++i)
+				{
+					const auto& p = rigid.rest[i];
+					restParticles[start + i] = {p.x, p.y, p.z, rigid.invMass};
+				}
+				for(size_t i = 0; i < soft.clusters.size(); ++i)
+				{
+					for(int j : soft.clusters[i])
+					{
+						mRigidIndices.data.push_back(rigid.first + j);
+						const auto local = rigid.RestPoint(j) - soft.centers[i];
+						mRigidRest.data.push_back({local.x, local.y, local.z});
+					}
+					finishCluster(soft.poses[i], rigid.stiffness);
+				}
 			}
+			if(!restParticles.empty())
+			{
+				if(!mRestParticles.Write(*mpApi, restParticles)) return false;
+				const NvFlexCopyDesc range = {0, mlMaxParticles - mlRigidParticles, mlRigidParticles};
+				mpApi->SetRestParticles(mpSolver, mRestParticles.Get(), &range);
+			}
+			// A sample may occur in many clusters but consumes just one slot.
+			const int numClusters = static_cast<int>(mStiffness.data.size());
+			const int numIndices = static_cast<int>(mRigidIndices.data.size());
 			if(!mActive.Write(*mpApi, active) || !mPhases.Write(*mpApi, phases)
 				|| !mRigidOffsets.Upload(*mpApi) || !mRigidIndices.Upload(*mpApi)
 				|| !mRigidRest.Upload(*mpApi) || !mStiffness.Upload(*mpApi)
@@ -1208,7 +1357,7 @@ namespace flex {
 			if(mRigidIndices.buffer.Get())
 				mpApi->SetRigids(mpSolver, mRigidOffsets.buffer.Get(), mRigidIndices.buffer.Get(),
 					mRigidRest.buffer.Get(), nullptr, mStiffness.buffer.Get(), nullptr, nullptr,
-					mRigidRotations.buffer.Get(), mRigidTranslations.buffer.Get(), group, mlRigidParticles);
+					mRigidRotations.buffer.Get(), mRigidTranslations.buffer.Get(), numClusters, numIndices);
 			mbRigidsDirty = false;
 			return true;
 		}
@@ -1223,35 +1372,51 @@ namespace flex {
 				mRigidRotations.buffer.Unmap();
 				return false;
 			}
+			auto readPose = [&](cMatrixf& pose)
+			{
+				const cFloat4& r = *rotations++;
+				const cFloat3& t = *translations++;
+				const float norm2 = r.x*r.x + r.y*r.y + r.z*r.z + r.w*r.w;
+				if(!std::isfinite(norm2) || norm2 < 1e-8f) return false;
+
+				cQuaternion q(r.w, r.x, r.y, r.z);
+				q.Normalize();
+				pose = cMatrixf::Identity;
+				q.ToRotationMatrix(pose);
+				pose.SetTranslation(cVector3f(t.x, t.y, t.z));
+				return Finite(pose.GetTranslation());
+			};
 			bool valid = true;
 			for(auto& entry : mRigids)
 			{
 				cRigid& rigid = entry.second;
-				const cFloat4& r = *rotations++;
-				const cFloat3& t = *translations++;
-				const float norm2 = r.x*r.x + r.y*r.y + r.z*r.z + r.w*r.w;
-				if(!std::isfinite(norm2) || norm2 < 1e-8f) { valid = false; break; }
-
-				cQuaternion q(r.w, r.x, r.y, r.z);
-				q.Normalize();
-				// FleX reports the center of mass. Mesh origins can be anywhere,
-				// including at the base of the object.
-				cMatrixf pose = cMatrixf::Identity;
-				q.ToRotationMatrix(pose);
-				// Use the two most recent solved poses, including contact response,
-				// without a second GPU readback of individual particle velocities.
-				const cVector3f center(t.x, t.y, t.z);
-				rigid.linear = (center - cMath::MatrixMul(rigid.transform, rigid.center)) / dt;
-				cQuaternion delta(cMath::MatrixMul(pose, rigid.transform.GetRotation().GetTranspose()));
+				const auto previous = rigid.MotionFrame();
+				cMatrixf pose;
+				cVector3f localCenter = rigid.center;
+				if(rigid.soft)
+				{
+					auto& soft = *rigid.soft;
+					for(auto& cluster : soft.poses)
+						if(!readPose(cluster)) { valid = false; break; }
+					if(!valid) break;
+					pose = soft.poses[soft.root];
+					localCenter = soft.centers[soft.root];
+				}
+				else if(!readPose(pose)) { valid = false; break; }
+				// The visible pivot follows the root. The PID uses the picked
+				// cluster's motion, independently of where the pivot is located.
+				const auto pivot = pose.GetTranslation() - cMath::MatrixMul3x3(pose, localCenter);
+				if(!Finite(pivot)) { valid = false; break; }
+				pose.SetTranslation(pivot);
+				rigid.transform = pose;
+				const auto current = rigid.MotionFrame();
+				rigid.linear = (current.GetTranslation() - previous.GetTranslation()) / dt;
+				cQuaternion delta(cMath::MatrixMul(current.GetRotation(), previous.GetRotation().GetTranspose()));
 				if(delta.w < 0) delta = delta * -1.0f; // shortest world-space arc
 				const float sine = delta.v.Length();
 				const float scale = sine < 1e-6f ? 2.0f : 2.0f * std::atan2(sine, delta.w) / sine;
 				rigid.angular = delta.v * (scale / dt);
 				if(!Finite(rigid.linear) || !Finite(rigid.angular)) { valid = false; break; }
-				const cVector3f pivot = cVector3f(t.x, t.y, t.z) - cMath::MatrixMul3x3(pose, rigid.center);
-				if(!Finite(pivot)) { valid = false; break; }
-				pose.SetTranslation(pivot);
-				rigid.transform = pose;
 			}
 			mRigidTranslations.buffer.Unmap();
 			mRigidRotations.buffer.Unmap();
@@ -1449,6 +1614,7 @@ namespace flex {
 		cUploadArray<float> mStiffness;
 		cUploadArray<cFloat3> mRigidRest, mRigidTranslations;
 		cUploadArray<cFloat4> mRigidRotations;
+		cBuffer<cFloat4> mRestParticles;
 
 		std::unordered_map<iPhysicsBody*, cBody> mBodies;
 		std::vector<NvFlexTriangleMeshId> mvRetired;

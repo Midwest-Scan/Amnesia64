@@ -408,9 +408,10 @@ namespace hpl {
 		//////////////////////////////////
 		// Get Loader and load data
 		// Never fall back to a game-specific Newton loader for malformed FleX files.
-		if((cString::GetFileExt(pEntFile->GetName()) == "flex") != (sEntityType == "FlexRigid"))
+		const bool isFlex = sEntityType == "FlexRigid" || sEntityType == "FlexSoft";
+		if((cString::ToLowerCase(cString::GetFileExt(pEntFile->GetName())) == "flex") != isFlex)
 		{
-			Error("Entity '%s' requires matching .flex extension and FlexRigid type.\n", asFile.c_str());
+			Error("Entity '%s' requires a .flex extension paired with FlexRigid or FlexSoft.\n", asFile.c_str());
 			return NULL;
 		}
 		iEntityLoader *pLoader = mpResources->GetEntityLoader(sEntityType);

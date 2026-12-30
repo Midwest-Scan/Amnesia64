@@ -21,6 +21,8 @@
 #include "physics/Physics.h"
 #include "impl/FlexWorld.h"
 #include "impl/FlexMesh.h"
+#include "impl/FlexSkin.h"
+#include "resources/EntityLoader_Flex.h"
 
 #include "physics/CollideShape.h"
 #include "physics/PhysicsBody.h"
@@ -34,6 +36,7 @@
 #include "system/System.h"
 #include "math/Math.h"
 #include "graphics/LowLevelGraphics.h"
+#include "graphics/Mesh.h"
 #include "scene/World.h"
 #include "scene/MeshEntity.h"
 #include "scene/SubMeshEntity.h"
@@ -43,8 +46,7 @@
 
 namespace hpl {
 
-	// Samples stay in the per-world cache. Each placement owns only a solver
-	// handle and the transform needed to render the original, scaled mesh.
+	// Sample data is shared per world. Deformed vertices belong to each instance.
 	class cFlexBindings
 	{
 	public:
@@ -55,6 +57,17 @@ namespace hpl {
 			int handle;
 			cMatrixf initial, pose, scale;
 			bool grabbable;
+			std::unique_ptr<cFlexSkin> skin;
+
+			void ApplyPose(cMeshEntity* entity, iFlexWorld& solver)
+			{
+				entity->SetMatrix(cMath::MatrixMul(pose, scale));
+				if(skin)
+				{
+					const auto* clusters = solver.GetClusterPoses(handle);
+					if(clusters) skin->Update(*clusters, pose);
+				}
+			}
 		};
 		cFlexMeshCache cache;
 		std::map<cMeshEntity*, cInstance> instances;
@@ -206,12 +219,12 @@ namespace hpl {
 			mpFlexBindings.reset();
 			return;
 		}
-		if(!mpFlexBindings) return;
+		if(!mpFlexBindings || mFlexSettings.mfTimeScale == 0) return;
 		for(auto& item : mpFlexBindings->instances)
 		{
 			auto& body = item.second;
 			if(mpFlex->GetRigidTransform(body.handle, body.pose))
-				item.first->SetMatrix(cMath::MatrixMul(body.pose, body.scale));
+				body.ApplyPose(item.first, *mpFlex);
 		}
 	}
 
@@ -303,7 +316,7 @@ namespace hpl {
 					emitting = true;
 			}
 		}
-		// Cached rigid samples still require the original spacing and capacity.
+		// Cached body samples still require the original spacing and capacity.
 		// Keep an active inflow's solver warm unless applying a new allocation.
 		auto* physics = !mpFlexBindings && mpWorld ? mpWorld->GetPhysics() : nullptr;
 		const auto& requested = physics ? physics->GetFlexSettings(this) : mFlexSettings;
@@ -318,8 +331,8 @@ namespace hpl {
 		if(emitting) mpFlex = iFlexWorld::Create(mFlexSettings);
 	}
 
-	cMeshEntity* iPhysicsWorld::CreateFlexRigid(const tString& name, cMesh* mesh, const cMatrixf& transform,
-		const cVector3f& scale, float mass, float stiffness, float expansion, tString& error, bool grabbable)
+	cMeshEntity* iPhysicsWorld::CreateFlexBody(const tString& name, cMesh* mesh, const cMatrixf& transform,
+		const cVector3f& scale, const cFlexAsset& asset, tString& error)
 	{
 		if(!mpWorld)
 		{
@@ -327,7 +340,14 @@ namespace hpl {
 			return nullptr;
 		}
 		if(!mpFlexBindings) mpFlexBindings = std::make_unique<cFlexBindings>(mFlexSettings);
-		const auto* samples = mpFlexBindings->cache.Get(mesh, scale, expansion, error);
+		auto& cache = mpFlexBindings->cache;
+		const cFlexSoftMesh* soft = nullptr;
+		if(asset.mbSoft)
+		{
+			soft = cache.GetSoft(mesh, scale, asset.mfExpansion, asset.mfClusterSpacing, asset.mfClusterRadius, error);
+			if(!soft) return nullptr;
+		}
+		const auto* samples = soft ? &soft->particles : cache.Get(mesh, scale, asset.mfExpansion, error);
 		if(!samples) return nullptr;
 		if(!mpFlex) mpFlex = iFlexWorld::Create(mFlexSettings);
 		if(!mpFlex)
@@ -335,19 +355,36 @@ namespace hpl {
 			error = "FleX solver unavailable";
 			return nullptr;
 		}
-		int handle = mpFlex->AddRigid(*samples, transform, mass, stiffness);
+		const int handle = soft ? mpFlex->AddSoft(*soft, transform, asset.mfMass, asset.mfStiffness)
+			: mpFlex->AddRigid(*samples, transform, asset.mfMass, asset.mfStiffness);
 		if(!handle)
 		{
-			error = "cannot add rigid body (check particle capacity and transform)";
+			error = "cannot add body (check particle capacity and transform)";
 			return nullptr;
 		}
 		cMeshEntity* entity = mpWorld->CreateMeshEntity(name, mesh, false);
 		const cMatrixf scaling = cMath::MatrixScale(scale);
 		entity->SetMatrix(cMath::MatrixMul(transform, scaling));
+		std::unique_ptr<cFlexSkin> skin;
+		if(soft)
+		{
+			skin = std::make_unique<cFlexSkin>();
+			if(!skin->Bind(entity, scale, soft->centers, error))
+			{
+				mpFlex->RemoveRigid(handle);
+				// The caller still owns its mesh reference on failure.
+				mesh->IncUserCount();
+				mpWorld->DestroyMeshEntity(entity);
+				return nullptr;
+			}
+			Log("FleX: created soft body '%s' (%zu particles, %zu clusters, mesh cache size %zu).\n",
+				name.c_str(), samples->size(), soft->centers.size(), cache.Size());
+		}
+		else
+			Log("FleX: created rigid '%s' (%zu particles, mesh cache size %zu).\n",
+				name.c_str(), samples->size(), cache.Size());
 		mpFlexBindings->instances.emplace(entity, cFlexBindings::cInstance{
-			handle, transform, transform, scaling, grabbable});
-		Log("FleX: created rigid '%s' (%zu particles, mesh cache size %zu).\n",
-			name.c_str(), samples->size(), mpFlexBindings->cache.Size());
+			handle, transform, transform, scaling, asset.mbGrabbable, std::move(skin)});
 		return entity;
 	}
 
@@ -403,7 +440,7 @@ namespace hpl {
 		return mpFlex && mpFlex->SetRigidVelocity(handle, linear, angular);
 	}
 
-	bool iPhysicsWorld::SetHeldFlexRigid(int handle, iCharacterBody* player)
+	bool iPhysicsWorld::SetHeldFlexRigid(int handle, iCharacterBody* player, const cVector3f* hit)
 	{
 		if(!mpFlex) return false;
 		if(!handle) return mpFlex->SetHeldRigid(0, player);
@@ -411,7 +448,7 @@ namespace hpl {
 		if(mpFlexBindings)
 			for(const auto& entry : mpFlexBindings->instances)
 				if(entry.second.handle == handle)
-					return entry.second.grabbable && mpFlex->SetHeldRigid(handle, player);
+					return entry.second.grabbable && mpFlex->SetHeldRigid(handle, player, hit);
 		return false;
 	}
 
@@ -438,7 +475,7 @@ namespace hpl {
 				continue;
 			}
 			body.pose = pose;
-			item.first->SetMatrix(cMath::MatrixMul(body.pose, body.scale));
+			body.ApplyPose(item.first, *mpFlex);
 		}
 	}
 

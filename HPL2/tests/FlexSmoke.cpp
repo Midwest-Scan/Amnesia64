@@ -122,6 +122,27 @@ namespace
 		Check(asset.Parse(&root, error), "Valid asset rejected");
 		mesh->SetAttribute("Filename", "box.ent");
 		Check(!asset.Parse(&root, error), "Invalid mesh type accepted");
+		mesh->SetAttribute("Filename", "soft.dae");
+		root.GetFirstElement("UserDefinedVariables")->SetAttribute("EntityType", "FlexSoft");
+		Check(!asset.Parse(&root, error), "Soft type accepted rigid constraints");
+		auto* soft = root.CreateChildElement("FlexSoftBody");
+		soft->SetAttribute("Mass", "65");
+		Check(!asset.Parse(&root, error), "Ambiguous body definitions accepted");
+		root.DestroyChild(body);
+		Check(asset.Parse(&root, error) && asset.mbSoft && !asset.mbGrabbable &&
+			asset.mfStiffness == 0.5f, "Unexpected soft body defaults");
+		soft->SetAttribute("Grabbable", "true");
+		soft->SetAttribute("ClusterSpacing", "2");
+		soft->SetAttribute("ClusterRadius", "1.5");
+		Check(!asset.Parse(&root, error), "Insufficient cluster radius accepted");
+		soft->SetAttribute("ClusterRadius", "2.5");
+		Check(asset.Parse(&root, error) && asset.mbGrabbable && asset.mfClusterSpacing == 2,
+			"Valid grabbable soft body rejected");
+		auto* duplicate = root.CreateChildElement("FlexSoftBody");
+		Check(!asset.Parse(&root, error), "Duplicate body accepted");
+		root.DestroyChild(duplicate);
+		soft->SetAttribute("ClusterSpacing", "nan");
+		Check(!asset.Parse(&root, error), "Nonfinite cluster spacing accepted");
 	}
 
 	void CheckMapSettings()
@@ -1050,6 +1071,72 @@ namespace
 		world.DestroyCharacterBody(holder);
 	}
 
+	void CheckSoftBodies(cPhysicsWorldNewton& world)
+	{
+		// A beam with overlapping constraints. Bending one end must not
+		// prescribe the velocity of every particle in the beam.
+		const float s = world.GetFlexSettings().GetSpacing();
+		cFlexSoftMesh beam;
+		for(int x = 0; x < 14; ++x)
+		for(int y = -1; y <= 1; ++y)
+		for(int z = -1; z <= 1; ++z)
+			beam.particles.emplace_back(x*s, y*s, z*s);
+		for(int x = 0; x <= 10; x += 2)
+		{
+			beam.clusters.emplace_back();
+			for(int i = x*9; i < (x+4)*9; ++i) beam.clusters.back().push_back(i);
+			beam.centers.emplace_back((x+1.5f)*s, 0.f, 0.f);
+		}
+		auto solver = iFlexWorld::Create(world.GetFlexSettings());
+		Check(solver != nullptr, "No soft body solver");
+		const auto pose = cMath::MatrixTranslate(cVector3f(0, 3, 0));
+		const int box = solver->AddRigid(beam.particles, cMath::MatrixTranslate(cVector3f(-3, 3, 0)), 10, 1);
+		const int handle = solver->AddSoft(beam, pose, 5, 0.5f);
+		Check(box && handle && !solver->GetClusterPoses(box), "Failed to create mixed bodies");
+		Check(solver->Emit(cVector3f(3, 4, 0), 0, 2) &&
+			solver->GetParticleStats().mlParticles == 260, "Shared samples counted more than once");
+		auto step = [&](int ticks)
+		{
+			while(ticks--) Check(solver->Update(world, 1.f/60), "Soft body update failed");
+		};
+		step(1);
+		const auto* poses = solver->GetClusterPoses(handle);
+		Check(poses && poses->size() == beam.centers.size(), "Missing solved clusters");
+		solver->RemoveRigid(box); // Compacts the beam and rebuilds its rest filter.
+		solver->ClearFluid();
+		auto* holder = world.CreateCharacterBody("Soft holder", cVector3f(1, 2, 1));
+		holder->SetPosition(cVector3f(-4, 2, 0));
+		const auto hit = poses->back().GetTranslation();
+		cFlexRigidMotion motion;
+		Check(solver->SetHeldRigid(handle, holder, &hit) && solver->GetRigidMotion(handle, motion) &&
+			(motion.mtxTransform.GetTranslation() - hit).Length() < 1e-4f, "Grip missed the picked cluster");
+		for(int i = 0; i < 10; ++i)
+		{
+			Check(solver->SetRigidVelocity(handle, cVector3f(0, 2, 0), 0), "Failed to lift soft body");
+			step(1);
+		}
+		const auto span = poses->back().GetTranslation() - poses->front().GetTranslation();
+		const auto rigidSpan = cMath::MatrixMul3x3(poses->front(), beam.centers.back() - beam.centers.front());
+		Check(span.y > 0.05f && (span - rigidSpan).Length() > 0.01f, "Held beam did not bend");
+		Check(solver->SetHeldRigid(0, nullptr) && solver->SetRigidVelocity(handle, cVector3f(3, 0, 0), 0),
+			"Soft body throw failed");
+		const auto start = poses->front().GetTranslation();
+		step(8);
+		Check(poses->front().GetTranslation().x > start.x + 0.15f, "Throw missed far end of beam");
+		Check(solver->ResetRigid(handle, pose), "Soft body reset failed");
+		for(size_t i = 0; i < poses->size(); ++i)
+			Check(((*poses)[i].GetTranslation() - cMath::MatrixMul(pose, beam.centers[i])).Length() < 1e-4f,
+				"Soft reset retained deformed pose");
+		step(100);
+		for(const auto& p : *poses) Check(p.GetTranslation().y > 0.98f && p.GetTranslation().y < 1.3f,
+			"Beam failed to settle on floor");
+		solver->RemoveRigid(handle);
+		Check(!solver->HasRigids() && !solver->GetClusterPoses(handle) && !solver->GetParticleStats().mlParticles,
+			"Removed soft body retained constraints or samples");
+		solver->ForgetBody(holder->GetCurrentBody());
+		world.DestroyCharacterBody(holder);
+	}
+
 	void Run()
 	{
 		CheckAsset();
@@ -1078,6 +1165,7 @@ namespace
 		budget.mlMaxParticles = 16000;
 		Check(world.SetFlexSettings(budget), "Could not set the mixed solver budget");
 		CheckRigids(world);
+		CheckSoftBodies(world);
 		iPhysicsBody* box = world.CreateBody("Lift", world.CreateBoxShape(cVector3f(1, 0.5f, 1), nullptr));
 		box->SetPosition(cVector3f(0, 2, 0));
 		box->SetMass(1);

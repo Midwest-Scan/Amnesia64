@@ -57,7 +57,7 @@ namespace flex {
 		X(Init) X(Shutdown) X(GetDeviceName) X(SetSolverDescDefaults) X(CreateSolver) X(DestroySolver) \
 		X(AllocBuffer) X(FreeBuffer) X(Map) X(Unmap) X(SetParams) X(SetActive) X(SetActiveCount) \
 		X(SetParticles) X(SetVelocities) X(SetPhases) X(GetParticles) X(UpdateSolver) X(Flush) \
-		X(GetVelocities) X(SetRigids) X(GetRigids) \
+		X(GetVelocities) X(SetRigids) X(GetRigids) X(SetRestParticles) \
 		X(CreateTriangleMesh) X(UpdateTriangleMesh) X(DestroyTriangleMesh) X(SetShapes)
 
 #define HPL_FLEX_DECLARE(name) decltype(&NvFlex##name) name = nullptr;

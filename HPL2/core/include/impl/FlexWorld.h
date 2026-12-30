@@ -9,6 +9,7 @@
 namespace hpl {
 
 	struct cFlexSettings;
+	struct cFlexSoftMesh;
 	struct cFlexParticleStats;
 	struct cFlexRigidMotion;
 	struct cFlexSurfaceParticle;
@@ -46,11 +47,14 @@ namespace hpl {
 		// Samples include asset scale. Transform is the mesh pivot's world pose.
 		virtual int AddRigid(const std::vector<cVector3f>& avLocalParticles, const cMatrixf& aTransform,
 							 float afMass, float afStiffness) = 0;
+		virtual int AddSoft(const cFlexSoftMesh& aMesh, const cMatrixf& aTransform, float afMass, float afStiffness) = 0;
+		virtual const std::vector<cMatrixf>* GetClusterPoses(int alHandle) const = 0;
 		virtual bool GetRigidTransform(int alHandle, cMatrixf& aTransform) = 0;
-		// Motion uses the world-space center of mass, independent of the mesh pivot.
+		// The same handle controls either kind of solid. During a soft grab
+		// report the motion of the picked cluster to the interaction controller.
 		virtual bool GetRigidMotion(int alHandle, cFlexRigidMotion& aMotion) = 0;
 		virtual bool SetRigidVelocity(int alHandle, const cVector3f& avLinear, const cVector3f& avAngular) = 0;
-		virtual bool SetHeldRigid(int alHandle, iCharacterBody* apPlayer) = 0;
+		virtual bool SetHeldRigid(int alHandle, iCharacterBody* apPlayer, const cVector3f* apHit = nullptr) = 0;
 		virtual bool ResetRigid(int alHandle, const cMatrixf& aTransform) = 0;
 		virtual void RemoveRigid(int alHandle) = 0;
 		virtual bool HasRigids() const = 0;

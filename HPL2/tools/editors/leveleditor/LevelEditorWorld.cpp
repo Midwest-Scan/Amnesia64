@@ -69,8 +69,8 @@ bool cLevelEditorWorld::Save(iXmlDocument* apXmlDoc)
 	FlexConfig::SaveMap(GetWorldDataElement(apXmlDoc), settings);
 	const float spacing = settings.GetSpacing();
 	cFlexMeshCache samples(cFlexSettings::ParticleLimit, spacing);
-	std::map<tString, float> expansions;
-	uint64_t geometry = 0, rigid = 0, inflowSites = 0;
+	std::map<tString, cFlexAsset> assets;
+	uint64_t geometry = 0, bodies = 0, inflowSites = 0;
 	double inflow = 0;
 	bool incomplete = false;
 	const uint64_t limit = (std::numeric_limits<uint64_t>::max)();
@@ -106,8 +106,8 @@ bool cLevelEditorWorld::Save(iXmlDocument* apXmlDoc)
 			// Resolve each asset once per save and reuse the runtime mesh sampler
 			// for repeated instances with the same scale and expansion.
 			tString error;
-			auto it = expansions.find(file);
-			if(it==expansions.end())
+			auto it = assets.find(file);
+			if(it==assets.end())
 			{
 				cFlexAsset asset;
 				iXmlDocument* doc = engine->GetResources()->LoadXmlDocument(file);
@@ -119,12 +119,22 @@ bool cLevelEditorWorld::Save(iXmlDocument* apXmlDoc)
 					incomplete = true;
 					continue;
 				}
-				it = expansions.emplace(file, asset.mfExpansion).first;
+				it = assets.emplace(file, asset).first;
 			}
-			cMeshEntity* mesh = entity->GetMeshEntity();
-			const auto* points = samples.Get(mesh ? mesh->GetMesh() : NULL, entity->GetScale(), it->second, error);
-			if(points) rigid += points->size();
+			const auto& asset = it->second;
+			cMesh* mesh = entity->GetMeshEntity() ? entity->GetMeshEntity()->GetMesh() : nullptr;
+			if(asset.mbSoft)
+			{
+				const auto* soft = samples.GetSoft(mesh, entity->GetScale(), asset.mfExpansion,
+					asset.mfClusterSpacing, asset.mfClusterRadius, error);
+				if(soft) bodies += soft->particles.size();
+			}
 			else
+			{
+				const auto* points = samples.Get(mesh, entity->GetScale(), asset.mfExpansion, error);
+				if(points) bodies += points->size();
+			}
+			if(!error.empty())
 			{
 				Warning("Cannot count FleX asset '%s': %s.\n", file.c_str(), error.c_str());
 				incomplete = true;
@@ -132,7 +142,7 @@ bool cLevelEditorWorld::Save(iXmlDocument* apXmlDoc)
 		}
 	}
 
-	const uint64_t total = geometry + (std::min)(rigid, limit - geometry);
+	const uint64_t total = geometry + (std::min)(bodies, limit - geometry);
 	const uint64_t capacity = settings.mlMaxParticles;
 	tWStringVec warnings;
 	// Estimate a simultaneous first layer from each active inlet. Once the
@@ -142,7 +152,7 @@ bool cLevelEditorWorld::Save(iXmlDocument* apXmlDoc)
 		warnings.push_back(total > capacity ? _W("FleX solver capacity exceeded") :
 			_W("FleX inflows may exceed initial free space"));
 		warnings.push_back(_W("Initial particles: ") + std::to_wstring(total) + _W(" / ") + std::to_wstring(settings.mlMaxParticles));
-		warnings.push_back(_W("Geometry: ") + std::to_wstring(geometry) + _W("   Rigid bodies: ") + std::to_wstring(rigid));
+		warnings.push_back(_W("Geometry: ") + std::to_wstring(geometry) + _W("   FleX bodies: ") + std::to_wstring(bodies));
 		if(inflow > 0)
 		{
 			warnings.push_back(_W("One layer per inflow: ") + std::to_wstring(inflowSites));

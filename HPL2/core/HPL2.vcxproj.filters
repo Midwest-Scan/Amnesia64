@@ -630,6 +630,9 @@
     <ClInclude Include="include\impl\FlexMesh.h">
       <Filter>Impl\Physics</Filter>
     </ClInclude>
+    <ClInclude Include="include\impl\FlexSkin.h">
+      <Filter>Impl\Physics</Filter>
+    </ClInclude>
     <ClInclude Include="include\impl\FlexWorld.h">
       <Filter>Impl\Physics</Filter>
     </ClInclude>
@@ -1582,6 +1585,9 @@
       <Filter>Impl\Physics</Filter>
     </ClCompile>
     <ClCompile Include="sources\impl\FlexMesh.cpp">
+      <Filter>Impl\Physics</Filter>
+    </ClCompile>
+    <ClCompile Include="sources\impl\FlexSkin.cpp">
       <Filter>Impl\Physics</Filter>
     </ClCompile>
     <ClCompile Include="sources\impl\FlexWorld.cpp">

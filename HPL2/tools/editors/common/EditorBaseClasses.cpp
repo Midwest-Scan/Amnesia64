@@ -110,7 +110,7 @@ cMeshEntity* cEditorEntityLoader::LoadEntFile(int alID, const tString& asName, c
 		{
 			cXmlElement preview("Entity", NULL);
 			preview.CreateChildElement("ModelData")->CreateChildElement("Mesh")->SetAttributeString("Filename", asset.msMesh);
-			preview.CreateChildElement("UserDefinedVariables")->SetAttributeString("EntityType", "FlexRigid");
+			preview.CreateChildElement("UserDefinedVariables")->SetAttributeString("EntityType", asset.mbSoft ? "FlexSoft" : "FlexRigid");
 			pEntity = LoadEntityFromElement(alID, asName, &preview, apWorld, asFilename, sFullPath);
 			if(!pEntity) error = "Cannot load mesh";
 		}

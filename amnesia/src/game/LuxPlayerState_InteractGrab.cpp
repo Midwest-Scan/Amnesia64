@@ -102,9 +102,10 @@ static iPhysicsWorld* GetRunningFlexWorld()
 void cLuxPlayerState_InteractGrab::BeginFlexGrab(int alHandle, const cVector3f& avHitPosition)
 {
 	iPhysicsWorld* world = GetRunningFlexWorld();
-	if(!world || alHandle <= 0 || !world->GetFlexRigidMotion(alHandle, mFlexMotion) ||
-		!world->SetHeldFlexRigid(alHandle, mpPlayer->GetCharacterBody())) return;
-	if(!world->SetFlexRigidVelocity(alHandle, 0, 0))
+	if(!world || alHandle <= 0 ||
+		!world->SetHeldFlexRigid(alHandle, mpPlayer->GetCharacterBody(), &avHitPosition)) return;
+	// For a soft body the controller follows the cluster nearest the picked surface.
+	if(!world->GetFlexRigidMotion(alHandle, mFlexMotion) || !world->SetFlexRigidVelocity(alHandle, 0, 0))
 	{
 		world->SetHeldFlexRigid(0, nullptr);
 		return;
@@ -560,7 +561,12 @@ bool cLuxPlayerState_InteractGrab::OnDoAction(eLuxPlayerAction aAction,bool abPr
 			else if(mlFlexHandle)
 			{
 				// Throw speed is already in metres per simulated second.
-				if(iPhysicsWorld* world = GetRunningFlexWorld()) world->SetFlexRigidVelocity(mlFlexHandle, impulse, 0);
+				if(iPhysicsWorld* world = GetRunningFlexWorld())
+				{
+					// Release the local grip before launching the entire body.
+					world->SetHeldFlexRigid(0, nullptr);
+					world->SetFlexRigidVelocity(mlFlexHandle, impulse, 0);
+				}
 			}
 			else
 			{

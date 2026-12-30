@@ -57,7 +57,9 @@ namespace hpl {
 	class cWorld;
 	class cBoundingVolume;
 
-	// Primary slots include rigid samples. Diffuse slots are a separate pool.
+	struct cFlexAsset;
+
+	// Primary slots include rigid and soft samples. Diffuse slots are a separate pool.
 	struct cFlexParticleStats
 	{
 		int mlParticles, mlMaxParticles;
@@ -79,8 +81,8 @@ namespace hpl {
 		float mfLife;
 	};
 
-	// World-space center of mass and orientation. Mesh pivots and instance
-	// scale are kept out of the motion used by interaction controllers.
+	// World-space body frame, or the selected cluster during a soft grab.
+	// Mesh pivots and scale are kept out of the interaction controller.
 	struct cFlexRigidMotion
 	{
 		float mfMass;
@@ -137,7 +139,7 @@ namespace hpl {
 		void Update(float afTimeStep);
 		virtual void Simulate(float afTimeStep)=0;
 
-		// Newton bodies drive FleX colliders one way. Fluid and FleX rigid
+		// Newton bodies drive FleX colliders one way. Fluid, rigid and soft
 		// bodies share a solver, but clearing fluid preserves map instances.
 		// Allocation and sampling distances are fixed once the solver or mesh cache exists.
 		bool SetFlexSettings(cFlexSettings aSettings);
@@ -163,16 +165,15 @@ namespace hpl {
 		const std::vector<cVector3f>& GetFlexParticles() const;
 		const std::vector<cFlexSurfaceParticle>& GetFlexSurfaceParticles() const;
 		const std::vector<cFlexDiffuseParticle>& GetFlexDiffuseParticles() const;
-		cMeshEntity* CreateFlexRigid(const tString& asName, cMesh* apMesh, const cMatrixf& aTransform,
-			const cVector3f& avScale, float afMass, float afStiffness, float afExpansion, tString& asError,
-			bool abGrabbable = false);
+		cMeshEntity* CreateFlexBody(const tString& asName, cMesh* apMesh, const cMatrixf& aTransform,
+			const cVector3f& avScale, const cFlexAsset& aAsset, tString& asError);
 		void DetachFlexRigid(cMeshEntity* apEntity);
 		// Clip a unit ray to the nearest mesh. Positive handles are grabbable,
 		// zero means a miss, and -1 is an occluding, non-grabbable mesh.
 		int PickFlexRigid(const cVector3f& avOrigin, const cVector3f& avDirection, float& afDistance) const;
 		bool GetFlexRigidMotion(int alHandle, cFlexRigidMotion& aMotion) const;
 		bool SetFlexRigidVelocity(int alHandle, const cVector3f& avLinear, const cVector3f& avAngular);
-		bool SetHeldFlexRigid(int alHandle, iCharacterBody* apPlayer);
+		bool SetHeldFlexRigid(int alHandle, iCharacterBody* apPlayer, const cVector3f* apHit = nullptr);
 		std::map<int, cMatrixf> GetFlexRigidTransforms() const;
 		void RestoreFlexRigidTransforms(const std::map<int, cMatrixf>& aTransforms);
 

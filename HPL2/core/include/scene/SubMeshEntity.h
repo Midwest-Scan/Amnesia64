@@ -75,6 +75,8 @@ namespace hpl {
 		void UpdateGraphicsForFrame(float afFrameTime);
 
 		iVertexBuffer* GetVertexBuffer();
+		// Make an instance-owned copy for vertex deformation. The mesh stays shared.
+		iVertexBuffer* CreateDynamicVertexBuffer();
 
 		cBoundingVolume* GetBoundingVolume();
 

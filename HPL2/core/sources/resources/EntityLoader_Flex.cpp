@@ -23,6 +23,22 @@ namespace hpl {
 		return end != value && *end == 0 && std::isfinite(result);
 	}
 
+	static cXmlElement* FindFlexBody(cXmlElement* root)
+	{
+		if(!root) return nullptr;
+		cXmlElement* body = nullptr;
+		auto children = root->GetChildIterator();
+		while(children.HasNext())
+		{
+			auto* child = children.Next();
+			if(child->GetType() != eXmlNodeType_Element ||
+				(child->GetValue() != "FlexRigidBody" && child->GetValue() != "FlexSoftBody")) continue;
+			if(body) return nullptr;
+			body = child->ToElement();
+		}
+		return body;
+	}
+
 	bool cFlexAsset::Parse(cXmlElement* root, tString& error)
 	{
 		// The editor has no solver. Reject only expansions that cannot fit any
@@ -37,31 +53,40 @@ namespace hpl {
 		cXmlElement* vars = root ? root->GetFirstElement("UserDefinedVariables") : nullptr;
 		cXmlElement* model = root ? root->GetFirstElement("ModelData") : nullptr;
 		cXmlElement* mesh = model ? model->GetFirstElement("Mesh") : nullptr;
-		cXmlElement* rigid = root ? root->GetFirstElement("FlexRigidBody") : nullptr;
+		const tString type = vars ? vars->GetAttributeString("EntityType") : "";
+		mbSoft = type == "FlexSoft";
+		if(mbSoft) mfStiffness = 0.5f;
+		cXmlElement* body = FindFlexBody(root);
 		if(mesh) msMesh = mesh->GetAttributeString("Filename");
-		if(!vars || vars->GetAttributeString("EntityType") != "FlexRigid")
-			error = "Expected UserDefinedVariables with EntityType=\"FlexRigid\"";
+		if(!mbSoft && type != "FlexRigid")
+			error = "Expected a FlexRigid or FlexSoft entity type";
 		else if(msMesh.empty() || cString::ToLowerCase(cString::GetFileExt(msMesh)) != "dae")
 			error = "Expected ModelData/Mesh with a Collada .dae Filename";
-		else if(!rigid)
-			error = "Missing FlexRigidBody";
-		else if(!ReadFlexNumber(rigid, "Mass", mfMass) || mfMass <= 0)
+		else if(!body || body->GetValue() != (mbSoft ? "FlexSoftBody" : "FlexRigidBody"))
+			error = "Expected one body definition matching the FleX entity type";
+		else if(!ReadFlexNumber(body, "Mass", mfMass) || mfMass <= 0)
 			error = "Mass must be a positive number in kilograms";
-		else if(!ReadFlexNumber(rigid, "Stiffness", mfStiffness) || mfStiffness <= 0 || mfStiffness > 1)
+		else if(!ReadFlexNumber(body, "Stiffness", mfStiffness) || mfStiffness <= 0 || mfStiffness > 1)
 			error = "Stiffness must be greater than zero and at most one";
-		else if(!ReadFlexNumber(rigid, "ParticleExpansion", mfExpansion)
+		else if(!ReadFlexNumber(body, "ParticleExpansion", mfExpansion)
 			|| !std::isfinite(spacing) || std::abs(mfExpansion) >= spacing * 0.5f)
 			error = "ParticleExpansion magnitude must be less than half the particle spacing in metres";
+		else if(mbSoft && (!ReadFlexNumber(body, "ClusterSpacing", mfClusterSpacing) ||
+			mfClusterSpacing < 1 || mfClusterSpacing > 4))
+			error = "ClusterSpacing must be between 1 and 4 particle spacings";
+		else if(mbSoft && (!ReadFlexNumber(body, "ClusterRadius", mfClusterRadius) ||
+			mfClusterRadius < 1.5f || mfClusterRadius > 6 || mfClusterRadius < mfClusterSpacing))
+			error = "ClusterRadius must be between 1.5 and 6 particle spacings and at least ClusterSpacing";
 		else
 		{
-			const tString value = cString::ToLowerCase(rigid->GetAttributeString("Grabbable", "false"));
+			const tString value = cString::ToLowerCase(body->GetAttributeString("Grabbable", "false"));
 			if(value == "true" || value == "1") mbGrabbable = true;
 			else if(value != "false" && value != "0") error = "Grabbable must be true or false";
 		}
 		return error.empty();
 	}
 
-	cEntityLoader_Flex::cEntityLoader_Flex() : iEntityLoader("FlexRigid")
+	cEntityLoader_Flex::cEntityLoader_Flex(const tString& type) : iEntityLoader(type)
 	{
 		// These are map-owned, so load them even when Lux recreates its gameplay
 		// entities from a save. The actual render mesh is always dynamic.
@@ -77,7 +102,7 @@ namespace hpl {
 		tString error;
 		auto reject = [&](const tString& reason) -> iEntity3D*
 		{
-			Error("FleX rigid '%s' rejected (asset '%s', mesh '%s'): %s.\n",
+			Error("FleX body '%s' rejected (asset '%s', mesh '%s'): %s.\n",
 				name.c_str(), filename.c_str(), asset.msMesh.c_str(), reason.c_str());
 			return nullptr;
 		};
@@ -91,8 +116,7 @@ namespace hpl {
 		cMesh* mesh = manager->CreateMesh(asset.msMesh);
 		if(!mesh) return reject("Cannot load mesh");
 
-		cMeshEntity* entity = physics->CreateFlexRigid(name, mesh,
-			transform, scale, asset.mfMass, asset.mfStiffness, asset.mfExpansion, error, asset.mbGrabbable);
+		cMeshEntity* entity = physics->CreateFlexBody(name, mesh, transform, scale, asset, error);
 		if(!entity)
 		{
 			manager->Destroy(mesh);

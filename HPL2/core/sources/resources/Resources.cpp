@@ -311,7 +311,8 @@ namespace hpl {
 		mlstManagers.push_back(mpEntFileManager);
 
 		Log(" Adding loaders to handlers \n");
-		AddEntityLoader(hplNew(cEntityLoader_Flex, ()));
+		AddEntityLoader(hplNew(cEntityLoader_Flex, ("FlexRigid")));
+		AddEntityLoader(hplNew(cEntityLoader_Flex, ("FlexSoft")));
 
 		//Low level resources will load non-propitary formats.
 		mpLowLevelResources->AddBitmapLoaders(mpBitmapLoaderHandler);

@@ -13,6 +13,9 @@ namespace hpl {
 		float mfStiffness = 1;
 		float mfExpansion = 0;
 		bool mbGrabbable = false;
+		bool mbSoft = false;
+		float mfClusterSpacing = 1.5f;
+		float mfClusterRadius = 2.5f;
 
 		bool Parse(cXmlElement* apRoot, tString& asError);
 		bool Parse(cXmlElement* apRoot, tString& asError, float afSpacing);
@@ -21,7 +24,7 @@ namespace hpl {
 	class cEntityLoader_Flex : public iEntityLoader
 	{
 	public:
-		cEntityLoader_Flex();
+		explicit cEntityLoader_Flex(const tString& asType);
 		iEntity3D* Load(const tString& asName, int alID, bool abActive, cXmlElement* apRoot,
 			const cMatrixf& aTransform, const cVector3f& avScale, cWorld* apWorld,
 			const tString& asFileName, const tWString& asFullPath, cResourceVarsObject*) override;

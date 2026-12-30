@@ -58,15 +58,8 @@ namespace hpl {
 
 		mbGraphicsUpdated = false;
 
-		if(mpMeshEntity->GetMesh()->GetSkeleton())
-		{
-			mpDynVtxBuffer = mpSubMesh->GetVertexBuffer()->CreateCopy(eVertexBufferType_Hardware,eVertexBufferUsageType_Dynamic,eFlagBit_All);
-			mvDynTriangles = *mpSubMesh->GetTriangleVecPtr();
-		}
-		else
-		{
-			mpDynVtxBuffer = NULL;
-		}
+		mpDynVtxBuffer = NULL;
+		if(mpMeshEntity->GetMesh()->GetSkeleton()) CreateDynamicVertexBuffer();
 
 		mpLocalNode = NULL;
 
@@ -191,8 +184,8 @@ namespace hpl {
 		mpMeshEntity->UpdateGraphicsForFrame(afFrameTime);
 
 		////////////////////////////////////
-		// If it has dynamic mesh, update it.
-		if(mpDynVtxBuffer)
+		// Physics-driven meshes already have their deformed vertices for this tick.
+		if(mpDynVtxBuffer && mpMeshEntity->GetMesh()->GetSkeleton())
 		{
 			if(mpMeshEntity->mbSkeletonPhysicsSleeping && mbGraphicsUpdated)
 			{
@@ -288,6 +281,19 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+
+	iVertexBuffer* cSubMeshEntity::CreateDynamicVertexBuffer()
+	{
+		if(!mpDynVtxBuffer)
+		{
+			mpDynVtxBuffer = mpSubMesh->GetVertexBuffer()->CreateCopy(eVertexBufferType_Hardware,
+				eVertexBufferUsageType_Dynamic, eFlagBit_All);
+			mvDynTriangles = *mpSubMesh->GetTriangleVecPtr();
+		}
+		return mpDynVtxBuffer;
+	}
+
+	//-----------------------------------------------------------------------
 
 	iVertexBuffer* cSubMeshEntity::GetVertexBuffer()
 	{

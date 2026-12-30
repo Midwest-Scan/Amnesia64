@@ -9,6 +9,7 @@
 #include "physics/PhysicsWorld.h"
 #include "scene/Node3D.h"
 #include "system/MemoryManager.h"
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 
@@ -98,4 +99,27 @@ inline void RunFlexMeshTests()
 		throw std::runtime_error("Expansion should move the surface and preserve interior samples");
 	if(cache.Get(&mesh, 1, 0, error) != samples || cache.Size() != 3 || !error.empty())
 		throw std::runtime_error("Mesh cache did not reuse matching samples");
+	const auto* soft = cache.GetSoft(&mesh, cVector3f(1, 3, 1), 0, 1.5f, 2.5f, error);
+	if(!soft || soft->clusters.size() < 2 || soft->clusters.size() != soft->centers.size())
+		throw std::runtime_error("Could not cluster a watertight soft mesh");
+	const auto* wider = cache.GetSoft(&mesh, cVector3f(1, 3, 1), 0, 1.5f, 3, error);
+	if(!wider || wider == soft || cache.GetSoft(&mesh, cVector3f(1, 3, 1), 0, 1.5f, 2.5f, error) != soft)
+		throw std::runtime_error("Incorrect soft mesh cache key");
+	std::vector<int> coverage(soft->particles.size());
+	for(size_t i = 0; i < soft->clusters.size(); ++i)
+	{
+		cVector3f sum;
+		for(int index : soft->clusters[i])
+		{
+			sum += soft->particles.at(index);
+			++coverage.at(index);
+		}
+		if(soft->clusters[i].empty() || (sum / float(soft->clusters[i].size()) - soft->centers[i]).Length() > 1e-5f)
+			throw std::runtime_error("Bad soft body rest center");
+	}
+	if(std::find(coverage.begin(), coverage.end(), 0) != coverage.end() ||
+		*std::max_element(coverage.begin(), coverage.end()) < 2)
+		throw std::runtime_error("Soft body samples are uncovered or lack overlapping clusters");
+	if(small.GetSoft(&mesh, cVector3f(1, 3, 1), 0, 1.5f, 2.5f, error) || error.empty())
+		throw std::runtime_error("Soft mesh ignored capacity");
 }

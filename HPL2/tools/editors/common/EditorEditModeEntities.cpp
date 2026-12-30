@@ -223,12 +223,13 @@ bool cEditorEditModeEntities::SetUpCreationData(iEntityWrapperData* apData)
 void cEditorEditModeEntities::CreateTypes()
 {
 	cEditorUserClassDefinition* pDef = mpEditor->GetClassDefinitionManager()->GetDefinition(eUserClassDefinition_Entity);
-	// FlexRigid instances use the usual map transforms, with all simulation
+	// FleX instances use the usual map transforms, with all simulation
 	// settings in the asset. Leave the Model Editor's EntityTypes.cfg alone.
-	if(!pDef->GetType("FlexRigid"))
+	for(const char* name : {"FlexRigid", "FlexSoft"})
 	{
+		if(pDef->GetType(name)) continue;
 		cXmlElement type("Type", NULL);
-		type.SetAttributeString("Name", "FlexRigid");
+		type.SetAttributeString("Name", name);
 		pDef->AddType(&type);
 	}
 	for(int i=0;i<pDef->GetTypeNum();++i)

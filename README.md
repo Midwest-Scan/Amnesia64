@@ -123,10 +123,55 @@ at this resolution. Invalid geometry, insufficient samples, missing runtime
 or exhausted solver capacity cause the affected placement to be skipped and
 logged. Inactive placements are skipped.
 
+### Placing a FleX soft body
+
+Copy [servant_grunt_soft_body.flex](HPL2/examples/FleX/servant_grunt_soft_body.flex)
+beside the watertight `servant_grunt_soft_body.dae` in
+`custom_stories/NVIDIA FleX/entities/enemy/servant_grunt/`. The example
+requires the edited, unrigged mesh. The original animated enemy mesh is
+incompatible. Select the `.flex` asset in the Level Editor's **Entities**
+browser. The editor previews the rest mesh. Lux simulates it as a prop
+with no enemy AI.
+
+```xml
+<Entity>
+    <ModelData>
+        <Mesh Filename="servant_grunt_soft_body.dae" />
+    </ModelData>
+    <FlexSoftBody Mass="65" ParticleExpansion="0.012" Stiffness="0.5" ClusterSpacing="1.5" ClusterRadius="2.5" Grabbable="true" />
+    <UserDefinedVariables EntityType="FlexSoft" />
+</Entity>
+```
+
+Pair `FlexSoftBody` with `FlexSoft` and `FlexRigidBody` with `FlexRigid`.
+Both accept `Mass`, `ParticleExpansion` and `Grabbable` as described above.
+Soft bodies use overlapping shape-matching clusters. Each region tries to
+recover its own rest shape while the body bends between regions.
+
+| Soft body setting | Meaning |
+| --- | --- |
+| `Stiffness` | Strength of each cluster in (0, 1]. Defaults to 0.5. |
+| `ClusterSpacing` | Separation of cluster seeds in particle spacings, from 1 to 4. Defaults to 1.5. |
+| `ClusterRadius` | Neighborhood radius in particle spacings, from 1.5 to 6 and at least `ClusterSpacing`. Defaults to 2.5. |
+
+The sampler fills the volume and adds surface samples to cover thin parts.
+Use one connected shell and leave enough detail for overlapping clusters.
+If sampling leaves disconnected parts, reduce particle spacing or increase
+cluster radius. Very large neighborhoods can link nearby limbs. Each asset
+is limited to 16,384 clusters and one million cluster memberships.
+
+At unit scale and the default 0.065 m spacing, the edited Grunt uses
+1,060 particles in 244 clusters. A particle shared by several clusters
+counts once. Matching instances reuse the sampled rest shape but have
+independent simulation and vertex buffers. The example expands surface
+samples by 12 mm to improve contact with the floor. Reduce this offset
+if particle spacing is 0.024 m or less. The visible skin can still extend
+beyond the collision particles during impacts.
+
 ### Grabbing and throwing
 
-The example box opts in. For an older copy, add `Grabbable="true"` to the
-`FlexRigidBody` element and reload the map. Aim at the visible mesh within
+Both examples opt in. For other assets, add `Grabbable="true"` to the
+body element and reload the map. Aim at the visible mesh within
 normal grab reach. Using the default bindings, hold **left mouse** to pick it up,
 scroll to adjust the distance, and hold **R** while moving the mouse to rotate.
 Release **left mouse** to drop it or press **right mouse** to throw it.
@@ -137,8 +182,11 @@ ignores the holder and still collides with fluid, other FleX bodies and
 Newton geometry. FleX props cannot push Newton bodies, support the player,
 or trigger scripted prop interactions or collision effects.
 
-Saves restore placements by ID with their position and rotation. A held box
-reloads at rest with the player's hands free. Fluid is transient.
+Grabbing a soft body drives only the cluster nearest the picked surface.
+The rest remains free to bend. Throwing launches the whole body.
+Saves restore placements by ID with their position and rotation. Soft
+bodies return to their undeformed shape at the saved central cluster pose.
+Held objects reload at rest with the player's hands free. Fluid is transient.
 
 ### Placing fluid in the Level Editor
 
@@ -156,7 +204,7 @@ previews use the actual spacing in the world.
 | --- | --- | --- |
 | Geometry | Fill the box once on activation. The default speed is zero. | `Particles: count / capacity` for the selected volume |
 | Inflow | Emit layers from the +Z face. The starting speed is 1 m/s. Zero stops the flow. | Flow rate in particles/s and solver capacity |
-| Outflow | Remove fluid crossing the box, including fast particles crossing a thin drain. Rigid bodies are unaffected. | Orange outline with six inward arrows |
+| Outflow | Remove fluid crossing the box, including fast particles crossing a thin drain. Rigid and soft bodies are unaffected. | Orange outline with six inward arrows |
 
 **Edit > FleX settings** edits the current level. New levels and older maps
 without FleX settings start with the engine defaults shown below. **Apply**
@@ -172,7 +220,7 @@ width and height at 1 m/s targets 225 / 0.065 or about 3,462 particles per
 simulation second. Reducing the spacing increases both numbers. Large
 previews sample up to 65,536 markers while the counts use the full grid.
 
-Saving a map checks active Geometry areas and FleX rigid bodies against the
+Saving a map checks active Geometry areas, rigid bodies and soft bodies against the
 shared capacity and estimates whether one simultaneous layer from each
 active inflow will fit. A warning in the viewport and log still lets you
 save. The check assumes empty space. Overlapping sources, drains and
@@ -248,19 +296,19 @@ Radius is the interaction distance in metres (0.02 to 0.5). The rest distance
 is 0.5 to 1 times the radius. Collision distance is 0.1 to 1 times the rest
 distance. The panel shows both distances in metres. At fixed ratios, halving
 the radius takes roughly eight times as many particles to fill the same volume.
-Coarse spacing may leave thin rigid meshes with too few samples.
+Coarse spacing may leave thin meshes with too few samples.
 
 **Performance** sets the iterations per substep and substeps per tick (1 to 10
 each). Increasing either costs GPU time. Disabling **Player collision** lets
-FleX particles and rigid bodies pass through the player. NPCs, other colliders
+Fluid, rigid bodies and soft bodies pass through the player. NPCs, other colliders
 and grabbing remain available.
 
-Fluid and rigid samples share the `MaxParticles` budget. Spray, foam and
+Fluid, rigid and soft samples share the `MaxParticles` budget. Spray, foam and
 bubbles have a separate `MaxDiffuseParticles` pool. Once the world has a
-solver or cached rigid samples, changing either particle limit, the
+solver or cached body samples, changing either particle limit, the
 radius or either distance ratio shows a red notice on every tab. Reload the
 map after applying to use the new values. In worlds with only fluid and no
-cached rigid samples, **F7** also releases the solver so the next emission
+cached body samples, **F7** also releases the solver so the next emission
 uses the requested settings. Other changes take effect on **Apply** without
 clearing the simulation.
 
@@ -382,8 +430,8 @@ current mode and keeps its speed across map changes and reloads. Press
 
 While the gun is on, the upper left shows its inflow velocity in m/s.
 Enable **F1 > Show FleX info** in the debug toolbar to see particle counts
-against the current world's limits. **Particles** includes both fluid and
-rigid samples. **Diffuse** shows the separate pool when spray and foam
+against the current world's limits. **Particles** includes fluid, rigid
+and soft samples. **Diffuse** shows the separate pool when spray and foam
 are enabled. Pending limits appear here once the solver is recreated.
 
 With the gun on or off, hold **left mouse** on liquid within normal grab reach.
@@ -397,7 +445,7 @@ scroll to adjust its distance, release **left mouse** to drop it or press
 **right mouse** to throw it. The water flows freely again on release. Press
 **right mouse** again to resume spraying.
 
-**F7** stops the gun's current stream and clears fluid. Rigid bodies keep their
+**F7** stops the gun's current stream and clears fluid. Rigid and soft bodies keep their
 motion. Geometry stays empty until reactivated or reloaded. Active map inflows
 continue emitting.
 
@@ -408,12 +456,12 @@ continue emitting.
   up to 52 particles per layer. Map sources have priority for available slots.
   `EmitFlexFluid(center, velocity, side)` spawns a cubic lattice of
   `side³` particles at the active rest distance. `ClearFlexParticles()`
-  releases the solver if no rigid bodies or running inflows remain.
+  releases the solver if no rigid bodies, soft bodies or running inflows remain.
 - Each unpaused FleX update runs after Newton with the configured time scale,
   gravity and solver substeps. The first `GetFlexParticles()` after an update
   waits for the position readback. `GetFlexSurfaceParticles()` supplies cached
   render centers and three world-space semi-axes per fluid particle. Both
-  queries exclude rigid samples. Rendering never advances the simulation.
+  queries exclude rigid and soft samples. Rendering never advances the simulation.
 - Collision uses active Newton bodies, including sleeping props and cached
   map meshes. Boxes, spheres and capsules use FleX primitives. Compound shapes
   are split into children. Other supported shapes use cooked Newton polygons.
@@ -435,6 +483,7 @@ smoothing, anisotropy, diffuse emission, capacity and expiry, live water shading
 mesh sampling, cache reuse, pivot transforms,
 stream direction and timing, gathering water around obstacles and outflows, throw velocity,
 spin, sliding friction, holder collision filtering, fluid and
-rigid collisions, removal during motion, clearing, restarting, capacity,
+rigid collisions, soft cluster sampling, bending, local grips, throws,
+removal during motion, clearing, restarting, capacity,
 custom spacing, gravity, pause and resume, and player collision filtering.
 It requires no game assets or window.
