@@ -4,6 +4,7 @@
 #include "gui/GuiTypes.h"
 #include "gui/GuiSet.h"
 #include "physics/PhysicsTypes.h"
+#include <functional>
 
 namespace hpl {
 class cEngine;
@@ -12,11 +13,13 @@ class iPhysicsWorld;
 class cViewport;
 class cGuiPopUpColorPicker;
 
-// One panel for the game and Level Editor. The host owns the engine and profile.
+// The game owns its profile. The Level Editor applies changes through its undo stack.
 class cFlexSettingsPanel
 {
 public:
-	cFlexSettingsPanel(cEngine* apEngine, cConfigFile* apConfig, bool abEditor = false);
+	using tEditorApply = std::function<void(const cFlexSettings&)>;
+	cFlexSettingsPanel(cEngine* apEngine, cConfigFile* apConfig);
+	cFlexSettingsPanel(cEngine* apEngine, const tEditorApply& aApply);
 	~cFlexSettingsPanel();
 	bool Open(iPhysicsWorld* apWorld = NULL);
 	bool IsOpen() const { return mpSet && mpSet->IsActive(); }
@@ -53,9 +56,9 @@ private:
 	cGuiSet* mpSet = NULL;
 	cGuiSet* mpPreviousFocus = NULL;
 	cEngine* mpEngine;
-	cConfigFile* mpConfig;
+	cConfigFile* mpConfig = NULL;
 	iPhysicsWorld* mpWorld = NULL;
-	bool mbEditor;
+	tEditorApply mEditorApply;
 	bool mbClose = false;
 
 	cWidgetTabFrame* mpTabs;

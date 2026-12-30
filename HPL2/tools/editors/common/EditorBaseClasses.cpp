@@ -441,7 +441,7 @@ void iEditorBase::Load()
 
 //-----------------------------------------------------------------------
 
-void iEditorBase::Save()
+bool iEditorBase::Save()
 {
 
 	SetLayoutNeedsUpdate(true);
@@ -459,12 +459,15 @@ void iEditorBase::Save()
 
 	///////////////////////////////////
 	// Save Scene data
-	mpEditorWorld->Save(pDoc);
-	mpEditorWorld->UpdateSavedModifications();
-
-	pDoc->SaveToFile(msSaveFilename);
-
+	const bool serialized = mpEditorWorld->Save(pDoc);
+	const bool saved = serialized && pDoc->SaveToFile(msSaveFilename);
 	GetEngine()->GetResources()->DestroyXmlDocument(pDoc);
+	if(saved)
+		mpEditorWorld->UpdateSavedModifications();
+	else if(serialized)
+		ShowMessageBox(_W("Save failed"), _W("Could not write ") + msSaveFilename,
+					   _W("OK"), _W(""), NULL, NULL);
+	return saved;
 }
 
 //-----------------------------------------------------------------------
@@ -1697,8 +1700,7 @@ bool iEditorBase::MessageBox_Exit_UnsavedChanges_Callback(iWidget* apWidget, con
 		}
 		else
 		{
-			Save();
-			QuitCallback(NULL, cGuiMessageData(0));
+			if(Save()) QuitCallback(NULL, cGuiMessageData(0));
 		}
 	}
 	else
@@ -1760,8 +1762,7 @@ bool iEditorBase::SaveFileAndQuitCallback(iWidget* apWidget, const cGuiMessageDa
 	// If picker "Save" was pressed
 	if(aData.mlVal==1)
 	{
-		Save();
-		QuitCallback(NULL, cGuiMessageData(0));
+		if(Save()) QuitCallback(NULL, cGuiMessageData(0));
 	}
 	else
 	{

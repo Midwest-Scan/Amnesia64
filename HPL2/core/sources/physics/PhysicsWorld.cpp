@@ -281,14 +281,15 @@ namespace hpl {
 		// Cached rigid samples still require the original spacing and capacity.
 		// Keep an active inflow's solver warm unless applying a new allocation.
 		auto* physics = !mpFlexBindings && mpWorld ? mpWorld->GetPhysics() : nullptr;
-		if(mpFlex->HasRigids() || (emitting && (!physics || mFlexSettings.HasSameAllocation(physics->GetFlexSettings()))))
+		const auto& requested = physics ? physics->GetFlexSettings(this) : mFlexSettings;
+		if(mpFlex->HasRigids() || (emitting && mFlexSettings.HasSameAllocation(requested)))
 		{
 			mpFlex->ClearFluid();
 			return;
 		}
 
 		mpFlex.reset();
-		if(physics) mFlexSettings.CopyAllocationFrom(physics->GetFlexSettings());
+		mFlexSettings.CopyAllocationFrom(requested);
 		if(emitting) mpFlex = iFlexWorld::Create(mFlexSettings);
 	}
 

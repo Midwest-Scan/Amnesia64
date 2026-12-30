@@ -2,6 +2,7 @@
 
 #include "resources/FlexConfig.h"
 #include "resources/ConfigFile.h"
+#include "resources/XmlDocument.h"
 #include "system/Platform.h"
 #include "system/String.h"
 #include "system/LowLevelSystem.h"
@@ -11,8 +12,6 @@
 
 namespace hpl { namespace FlexConfig
 {
-	static void Store(cConfigFile* mainConfig, const cFlexSettings& settings);
-
 	// Zero is meaningful for several settings. A failed parse leaves the
 	// existing value intact instead of silently turning it into zero.
 	template<class T>
@@ -75,14 +74,16 @@ namespace hpl { namespace FlexConfig
 		return true;
 	}
 
-	cFlexSettings Load(cConfigFile* mainConfig)
+	template<class Get>
+	static bool ReadSettings(cFlexSettings& settings, Get get)
 	{
-		cFlexSettings settings;
-		const auto read = [mainConfig](const char* key, auto& value, auto parse)
+		bool found = false;
+		const auto read = [&](const char* key, auto& value, auto parse)
 		{
-			const tString text = mainConfig->GetString("FleX", key, "");
-			if(!text.empty() && !parse(text, value))
-				Warning("Invalid FleX %s '%s', using the default.\n", key, text.c_str());
+			const tString text = get(key);
+			if(text.empty()) return;
+			if(parse(text, value)) found = true;
+			else Warning("Invalid FleX %s '%s', keeping the fallback value.\n", key, text.c_str());
 		};
 		const auto bounded = [](float maximum, float minimum = 0.0f)
 		{
@@ -115,7 +116,11 @@ namespace hpl { namespace FlexConfig
 		read("DynamicFriction", settings.mfDynamicFriction, nonnegative);
 		read("ParticleFriction", settings.mfParticleFriction, [&settings](const tString& text, float& value)
 		{
-			if(cString::ToLowerCase(text) == "auto") return true;
+			if(cString::ToLowerCase(text) == "auto")
+			{
+				settings.mbAutoParticleFriction = true;
+				return true;
+			}
 			if(!ParseFloat(text, value)) return false;
 			settings.mbAutoParticleFriction = false;
 			return true;
@@ -141,20 +146,13 @@ namespace hpl { namespace FlexConfig
 		read("AnisotropyScale", settings.mfAnisotropyScale, nonnegative);
 		read("ScatteringColor", settings.mvScatteringColor, ParseColor);
 
-		Store(mainConfig, settings);
-		return settings;
+		return found;
 	}
 
-	static void Store(cConfigFile* mainConfig, const cFlexSettings& settings)
+	template<class Write>
+	static void WriteSettings(const cFlexSettings& settings, Write write)
 	{
 		const cVector3f& color = settings.mvScatteringColor;
-		// TinyXML updates existing attributes in place. Reinsert only known
-		// settings so older profiles also follow the order of the menu tabs.
-		const auto write = [mainConfig](const char* key, const tString& value)
-		{
-			mainConfig->RemoveAttribute("FleX", key);
-			mainConfig->SetString("FleX", key, value);
-		};
 
 		// Physics
 		write("Adhesion", FormatFloat(settings.mfAdhesion));
@@ -190,6 +188,38 @@ namespace hpl { namespace FlexConfig
 		write("AnisotropyScale", FormatFloat(settings.mfAnisotropyScale));
 		write("ScatteringColor",
 			FormatFloat(color.x) + " " + FormatFloat(color.y) + " " + FormatFloat(color.z));
+	}
+
+	bool LoadMap(cXmlElement* mapData, cFlexSettings& settings)
+	{
+		auto* flex = mapData->GetFirstElement("FleX");
+		return flex && ReadSettings(settings, [flex](const char* key) { return flex->GetAttributeString(key); });
+	}
+
+	void SaveMap(cXmlElement* mapData, const cFlexSettings& settings)
+	{
+		auto* flex = mapData->GetFirstElement("FleX");
+		if(!flex) flex = mapData->CreateChildElement("FleX");
+		WriteSettings(settings, [flex](const char* key, const tString& value) { flex->SetAttributeString(key, value); });
+	}
+
+	static void Store(cConfigFile* mainConfig, const cFlexSettings& settings)
+	{
+		// TinyXML updates existing attributes in place. Reinsert only known
+		// settings so older profiles also follow the order of the menu tabs.
+		WriteSettings(settings, [mainConfig](const char* key, const tString& value)
+		{
+			mainConfig->RemoveAttribute("FleX", key);
+			mainConfig->SetString("FleX", key, value);
+		});
+	}
+
+	cFlexSettings Load(cConfigFile* mainConfig)
+	{
+		cFlexSettings settings;
+		ReadSettings(settings, [mainConfig](const char* key) { return mainConfig->GetString("FleX", key, ""); });
+		Store(mainConfig, settings);
+		return settings;
 	}
 
 	cFlexSettings ReadLatest(cConfigFile* mainConfig)

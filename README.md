@@ -158,10 +158,12 @@ previews use the actual spacing in the world.
 | Inflow | Emit layers from the +Z face. The starting speed is 1 m/s. Zero stops the flow. | Flow rate in particles/s and solver capacity |
 | Outflow | Remove fluid crossing the box, including fast particles crossing a thin drain. Rigid bodies are unaffected. | Orange outline with six inward arrows |
 
-**Edit > FleX settings** opens the same panel as the game. **Apply** updates
-the preview immediately. Each application reads the shared settings on
-startup and when opening the panel. If the game is already running, open
-its panel and apply the new values to update the simulation.
+**Edit > FleX settings** edits the current level. New levels and older maps
+without FleX settings start with the engine defaults shown below. **Apply**
+updates previews and particle counts immediately and supports Undo and Redo.
+Every full map save writes all four tabs to a `<FleX>` element under
+`<MapData>`. Reopening the level restores those values. The editor never
+reads or writes the player's FleX preferences.
 
 The preview uses the fluid rest distance (radius times rest distance ratio).
 The grid fits whole cells in each dimension. A 1 m cube at the default
@@ -186,22 +188,31 @@ Individual fluid particles remain transient.
 
 Press the **backquote / tilde** key (below Esc on a US keyboard) during play
 or in a menu to open **FleX settings**. The simulation keeps running during
-play. **Apply** validates and saves all fields, even when automatic saving on
-exit is disabled. **Defaults** fills in the values below. **Close**, **Esc**
-or the same hotkey discards any edits you haven't applied.
+play. **Apply** validates all four tabs. **Defaults** fills in the engine
+values below. **Close**, **Esc** or the same hotkey discards unapplied edits.
+
+- **Maps with FleX settings** use the level's values. In-game edits apply
+  only to that map until you quit Lux. Reloading or revisiting the map in
+  the same session keeps those edits. The map and player preferences stay
+  unchanged. After changing settings in-game, restart Lux to test a revised
+  settings block from the editor. Missing or invalid fields in a partial
+  block use engine defaults.
+- **Maps without FleX settings**, including the original campaign, use the
+  player's preferences. An empty block or one with no valid settings also
+  falls back to those preferences. **Apply** here or with no map loaded
+  saves to `main_settings.cfg`, even when automatic saving on exit is disabled.
 
 On **Rendering**, click **Pick...** or the scattering color swatch to open the HPL2
 color picker. Choose a color visually, edit HSB or RGB values, or enter
 six hexadecimal digits (`RRGGBB`). **OK** updates the swatch. **Cancel** or **Esc**
-keeps the previous color. Choose **Apply** in the settings panel to use and
-save the color. Opening the picker preserves the original RGB precision.
+keeps the previous color. Choose **Apply** in the settings panel to use
+the color. Opening the picker preserves the original RGB precision.
 
-Lux stores these preferences in a top-level `<FleX>` element in
+Lux stores player preferences in a top-level `<FleX>` element in
 `Documents\Amnesia\Main\main_settings.cfg`, shared across player profiles.
 To keep settings from an older build, move that element from `config/game.cfg`
-to `main_settings.cfg` once with Lux closed. Lux reads FleX settings only
-from `main_settings.cfg`. Missing or invalid attributes use their individual
-defaults. Lux saves the attributes in menu tab order.
+to `main_settings.cfg` once with Lux closed. Maps and `main_settings.cfg`
+use the same attributes and validation rules.
 
 ```xml
 <FleX Adhesion="0" Cohesion="0.025" Viscosity="0.1" SurfaceTension="0"
@@ -244,9 +255,9 @@ and grabbing remain available.
 All FleX particles in a physics world share the `MaxParticles` budget. Once
 the world has a solver or cached rigid samples, changing the particle limit,
 radius or either distance ratio shows a red notice on every tab. Reload the
-map after saving to use the new values. In worlds with only fluid and no
+map after applying to use the new values. In worlds with only fluid and no
 cached rigid samples, **F7** also releases the solver so the next emission
-uses the saved settings. Other changes take effect on **Apply** without
+uses the requested settings. Other changes take effect on **Apply** without
 clearing the simulation.
 
 The solver reserves memory when the first body or fluid is created. Larger
@@ -358,8 +369,9 @@ to restore the default.
 MSBuild.exe HPL2\tests\FlexSmoke.vcxproj /t:Run /p:Configuration=Release /p:Platform=x64
 ```
 
-The test covers surface readback, smoothing, anisotropy, live water shading
-settings, XML validation, mesh sampling, cache reuse, pivot transforms,
+The test covers map settings round trips, session isolation, surface readback,
+smoothing, anisotropy, live water shading settings, XML validation,
+mesh sampling, cache reuse, pivot transforms,
 throw velocity, spin, sliding friction, holder collision filtering, fluid and
 rigid collisions, removal during motion, clearing, restarting, capacity,
 custom spacing, gravity, pause and resume, and player collision filtering.

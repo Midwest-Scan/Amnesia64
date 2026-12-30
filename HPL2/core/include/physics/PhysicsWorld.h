@@ -127,6 +127,7 @@ namespace hpl {
 		// Allocation and sampling distances are fixed once the solver or mesh cache exists.
 		bool SetFlexSettings(const cFlexSettings& aSettings);
 		const cFlexSettings& GetFlexSettings() const { return mFlexSettings; }
+		bool HasMapFlexSettings() const { return !msFlexMapKey.empty(); }
 		cVector3f GetFlexGravity() const { return cVector3f(0, mFlexSettings.mfGravity, 0); }
 		bool IsFlexAllocationLocked() const { return mpFlex || mpFlexBindings; }
 		bool HasFlexSolver() const { return mpFlex != nullptr; }
@@ -335,6 +336,8 @@ namespace hpl {
 		bool mbSaveContactPoints;
 
 	private:
+		friend class cPhysics;
+		tWString msFlexMapKey;
 		cFlexSettings mFlexSettings;
 		std::unique_ptr<iFlexWorld> mpFlex;
 		std::unique_ptr<cFlexBindings> mpFlexBindings;

@@ -34,6 +34,20 @@ class cLevelEditorStaticObjectCombo;
 
 //--------------------------------------------------------------------------------------
 
+class cLevelEditorActionSetFlexSettings : public iEditorActionWorldModifier
+{
+public:
+	cLevelEditorActionSetFlexSettings(iEditorWorld* apWorld, const cFlexSettings& aSettings);
+	void DoModify() override;
+	void UndoModify() override;
+
+private:
+	cPhysics* mpPhysics;
+	cFlexSettings mPrevious, mSettings;
+};
+
+//--------------------------------------------------------------------------------------
+
 class cLevelEditorActionGroupAdd : public iEditorAction
 {
 public:

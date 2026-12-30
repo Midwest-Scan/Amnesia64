@@ -33,6 +33,25 @@
 
 //--------------------------------------------------------------------------------------
 
+cLevelEditorActionSetFlexSettings::cLevelEditorActionSetFlexSettings(iEditorWorld* world, const cFlexSettings& settings)
+	: iEditorActionWorldModifier("Change FleX settings", world),
+	  mpPhysics(world->GetEditor()->GetEngine()->GetPhysics()),
+	  mPrevious(mpPhysics->GetFlexSettings()), mSettings(settings)
+{
+}
+
+void cLevelEditorActionSetFlexSettings::DoModify()
+{
+	mpPhysics->SetFlexSettings(mSettings);
+}
+
+void cLevelEditorActionSetFlexSettings::UndoModify()
+{
+	mpPhysics->SetFlexSettings(mPrevious);
+}
+
+//--------------------------------------------------------------------------------------
+
 cLevelEditorActionGroupAdd::cLevelEditorActionGroupAdd(iEditorBase* apEditor, unsigned int alID, const tString& asName) : iEditorAction("Add group")
 {
 	mpEditor = apEditor;

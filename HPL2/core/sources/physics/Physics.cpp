@@ -112,20 +112,44 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	void cPhysics::SetFlexSettings(const cFlexSettings& aSettings)
+	void cPhysics::InitMapFlexSettings(iPhysicsWorld* world, const tWString& file, const cFlexSettings& settings)
+	{
+		// Use the resolved path so equally named maps in different folders stay
+		// independent. A compressed copy shares its source map's session edits.
+		const tWString key = cString::SetFileExtW(file, _W("map"));
+		const auto edit = mMapFlexEdits.find(key);
+		if(world->SetFlexSettings(edit != mMapFlexEdits.end() ? edit->second : settings))
+			world->msFlexMapKey = key;
+	}
+
+	const cFlexSettings& cPhysics::GetFlexSettings(const iPhysicsWorld* world) const
+	{
+		if(!world || !world->HasMapFlexSettings()) return mFlexSettings;
+		const auto edit = mMapFlexEdits.find(world->msFlexMapKey);
+		return edit != mMapFlexEdits.end() ? edit->second : world->GetFlexSettings();
+	}
+
+	static void ApplyFlexSettings(iPhysicsWorld* world, cFlexSettings live)
+	{
+		// Keep the current solver and sampled meshes intact until reallocation.
+		if(world->IsFlexAllocationLocked()) live.CopyAllocationFrom(world->GetFlexSettings());
+		world->SetFlexSettings(live);
+	}
+
+	void cPhysics::SetFlexSettings(const cFlexSettings& aSettings, iPhysicsWorld* apWorld)
 	{
 		if(!aSettings.IsValid()) return;
 
+		if(apWorld && apWorld->HasMapFlexSettings())
+		{
+			mMapFlexEdits[apWorld->msFlexMapKey] = aSettings;
+			ApplyFlexSettings(apWorld, aSettings);
+			return;
+		}
+
 		mFlexSettings = aSettings;
 		for(auto* world : mlstWorlds)
-		{
-			if(world->SetFlexSettings(mFlexSettings)) continue;
-
-			// Keep this world's solver and rigid samples intact until the next map.
-			cFlexSettings live = mFlexSettings;
-			live.CopyAllocationFrom(world->GetFlexSettings());
-			world->SetFlexSettings(live);
-		}
+			if(!world->HasMapFlexSettings()) ApplyFlexSettings(world, mFlexSettings);
 	}
 
 	//-----------------------------------------------------------------------

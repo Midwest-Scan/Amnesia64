@@ -9,8 +9,13 @@
 
 using namespace hpl;
 
-cFlexSettingsPanel::cFlexSettingsPanel(cEngine* engine, cConfigFile* config, bool editor)
-	: mpEngine(engine), mpConfig(config), mbEditor(editor)
+cFlexSettingsPanel::cFlexSettingsPanel(cEngine* engine, cConfigFile* config)
+	: mpEngine(engine), mpConfig(config)
+{
+}
+
+cFlexSettingsPanel::cFlexSettingsPanel(cEngine* engine, const tEditorApply& apply)
+	: mpEngine(engine), mEditorApply(apply)
 {
 }
 
@@ -29,10 +34,11 @@ bool cFlexSettingsPanel::Open(iPhysicsWorld* world)
 	mpPreviousFocus = gui->GetFocusedSet();
 	mbClose = false;
 	mpWorld = world;
-	const cFlexSettings latest = FlexConfig::ReadLatest(mpConfig);
-	if(mbEditor) mpEngine->GetPhysics()->SetFlexSettings(latest);
-	Populate(latest);
-	ShowStatus(_W("Apply saves all tabs. Esc closes without applying edits."));
+	const bool session = world && world->HasMapFlexSettings();
+	Populate(mEditorApply || session ? mpEngine->GetPhysics()->GetFlexSettings(world) : FlexConfig::ReadLatest(mpConfig));
+	if(mEditorApply) ShowStatus(_W("Apply updates this level. Save the map to keep changes."));
+	else if(session) ShowStatus(_W("Changes apply to this map only until you exit the game."));
+	else ShowStatus(_W("Apply saves all tabs to main_settings.cfg."));
 	mpViewport->SetActive(true);
 	mpViewport->SetVisible(true);
 	mpSet->SetActive(true);
@@ -168,7 +174,7 @@ bool cFlexSettingsPanel::Create()
 	mpCapacity = row(budget,17,_W("Particle limit"),"MaxParticles",
 		_W("Slots reserved for FleX particles (1-") + cString::ToStringW(cFlexSettings::ParticleLimit) + _W(")."));
 	mpCapacityNote = note(budget,47,_W(""));
-	mpCapacityNote->SetVisible(!mbEditor);
+	mpCapacityNote->SetVisible(!mEditorApply);
 	note(budget,110,_W("All FleX particles share this limit."));
 	note(budget,132,_W("Higher limits reserve more memory."));
 
@@ -214,13 +220,13 @@ bool cFlexSettingsPanel::Create()
 	mpReloadNote->SetDefaultFontSize(cVector2f(12,12));
 	mpReloadNote->SetDefaultFontColor(cColor(0.72f,0.03f,0.03f));
 	auto* defaults = mpSet->CreateWidgetButton(cVector3f(12,305,0.1f),cVector2f(84,23),_W("Defaults"),panel,false,"Defaults");
-	defaults->SetToolTip(_W("Restore defaults on all tabs. Choose Apply to save them."));
+	defaults->SetToolTip(_W("Restore engine defaults on all tabs."));
 	defaults->AddCallback(eGuiMessage_ButtonPressed,this,kGuiCallback(Defaults));
 	auto* close = mpSet->CreateWidgetButton(cVector3f(396,305,0.1f),cVector2f(76,23),_W("Close"),panel,false,"Close");
 	close->SetToolTip(_W("Discard unapplied edits on all tabs and close."));
 	close->AddCallback(eGuiMessage_ButtonPressed,this,kGuiCallback(Dismiss));
 	auto* apply = mpSet->CreateWidgetButton(cVector3f(480,305,0.1f),cVector2f(76,23),_W("Apply"),panel,false,"Apply");
-	apply->SetToolTip(_W("Apply and save changes on all tabs."));
+	apply->SetToolTip(_W("Apply changes on all tabs."));
 	apply->AddCallback(eGuiMessage_ButtonPressed,this,kGuiCallback(Apply));
 	return true;
 }
@@ -323,8 +329,8 @@ void cFlexSettingsPanel::RefreshPreview()
 	FlexConfig::ParseCount(cString::To8Char(mpCapacity->GetText()),s.mlMaxParticles,cFlexSettings::ParticleLimit);
 
 	// A saved change can still be pending when the panel is reopened.
-	const auto& saved = mpEngine->GetPhysics()->GetFlexSettings();
-	mpReloadNote->SetVisible(!mbEditor && world && world->IsFlexAllocationLocked() &&
+	const auto& saved = mpEngine->GetPhysics()->GetFlexSettings(world);
+	mpReloadNote->SetVisible(!mEditorApply && world && world->IsFlexAllocationLocked() &&
 		(!world->GetFlexSettings().HasSameAllocation(s) || !world->GetFlexSettings().HasSameAllocation(saved)));
 	mpCapacityNote->SetText(world ? _W("Current map limit   ") +
 		cString::ToStringW(world->GetFlexSettings().mlMaxParticles) : _W("No map loaded."));
@@ -424,17 +430,28 @@ bool cFlexSettingsPanel::Apply(iWidget*, const cGuiMessageData&)
 	cFlexSettings settings;
 	if(!Read(settings)) return true;
 
-	// Explicit saves also work when saving the rest of the settings on exit is disabled.
 	cPhysics* physics = mpEngine->GetPhysics();
-	if(!FlexConfig::Save(mpConfig, settings))
+	if(mEditorApply)
 	{
-		ShowStatus(_W("Could not save main_settings.cfg. Changes were not applied."),true);
-		return true;
+		if(!(settings == physics->GetFlexSettings())) mEditorApply(settings);
+		ShowStatus(_W("Applied to this level. Save the map to keep changes."));
 	}
-
-	physics->SetFlexSettings(settings);
+	else if(mpWorld && mpWorld->HasMapFlexSettings())
+	{
+		if(!(settings == physics->GetFlexSettings(mpWorld))) physics->SetFlexSettings(settings, mpWorld);
+		ShowStatus(_W("Applied to this map until you exit the game."));
+	}
+	else
+	{
+		if(!FlexConfig::Save(mpConfig, settings))
+		{
+			ShowStatus(_W("Could not save main_settings.cfg. Changes were not applied."),true);
+			return true;
+		}
+		physics->SetFlexSettings(settings);
+		ShowStatus(_W("FleX settings saved to main_settings.cfg."));
+	}
 	RefreshPreview();
-	ShowStatus(_W("FleX settings saved. Press Esc to return."));
 	return true;
 }
 kGuiCallbackDeclaredFuncEnd(cFlexSettingsPanel,Apply);
@@ -442,7 +459,7 @@ kGuiCallbackDeclaredFuncEnd(cFlexSettingsPanel,Apply);
 bool cFlexSettingsPanel::Defaults(iWidget*, const cGuiMessageData&)
 {
 	Populate(cFlexSettings());
-	ShowStatus(_W("Defaults loaded. Choose Apply to save them."));
+	ShowStatus(_W("Engine defaults loaded. Choose Apply to use them."));
 	return true;
 }
 kGuiCallbackDeclaredFuncEnd(cFlexSettingsPanel,Defaults);
@@ -474,7 +491,7 @@ kGuiCallbackDeclaredFuncEnd(cFlexSettingsPanel,PickColor);
 bool cFlexSettingsPanel::ColorPicked(iWidget*, const cGuiMessageData&)
 {
 	mpSwatch->SetBackGroundColor(mPickedColor);
-	ShowStatus(_W("Scattering color selected. Choose Apply to save it."));
+	ShowStatus(_W("Scattering color selected. Choose Apply to use it."));
 	return true;
 }
 kGuiCallbackDeclaredFuncEnd(cFlexSettingsPanel,ColorPicked);

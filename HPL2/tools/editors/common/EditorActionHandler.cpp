@@ -62,6 +62,9 @@ void cEditorActionHandler::Do(iEditorAction* apAction)
 	if(apAction==NULL)
 		return;
 
+	if(!mlstUndoneActions.empty() && mpEditor->GetEditorWorld())
+		mpEditor->GetEditorWorld()->OnDiscardRedo();
+
 	apAction->Do();
 
 	mlstDoneActions.push_back(apAction);

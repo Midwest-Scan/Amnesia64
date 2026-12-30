@@ -105,6 +105,12 @@ public:
 	unsigned int GetNumModifications() { return mlNumModifications; }
 	unsigned int GetLastSavedModification() { return mlLastSavedModification; }
 	void UpdateSavedModifications() { mlLastSavedModification = mlNumModifications; }
+	void OnDiscardRedo()
+	{
+		// A save point on the discarded branch cannot be reached by new edits
+		// even when their modification count happens to match.
+		if(mlLastSavedModification > mlNumModifications) mlLastSavedModification = UINT_MAX;
+	}
 	void IncModifications();
 	void DecModifications();
 

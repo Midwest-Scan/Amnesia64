@@ -29,6 +29,7 @@
 #include "resources/TextureManager.h"
 #include "resources/LowLevelResources.h"
 #include "resources/XmlDocument.h"
+#include "resources/FlexConfig.h"
 #include "resources/EngineFileLoading.h"
 #include "resources/BinaryBuffer.h"
 
@@ -262,6 +263,13 @@ namespace hpl {
 		
 		if(gbLogTiming) Log(" -------- Loading map '%s' ---------\n", cString::To8Char(cString::GetFileNameW(asFile)).c_str());
 
+		cXmlElement* pXmlMapData = pDoc->GetFirstElement("MapData");
+		if(!pXmlMapData)
+		{
+			hplDelete(pDoc);
+			return NULL;
+		}
+
 		///////////////////////
 		//Create world and set up physics world with default values
 		mpCurrentWorld = mpScene->CreateWorld(cString::To8Char(cString::GetFileNameW(asFile)));
@@ -275,15 +283,16 @@ namespace hpl {
 		mpCurrentPhysicsWorld->SetMaxTimeStep(1.0f / 60.0f);
 
 		mpCurrentWorld->SetPhysicsWorld(mpCurrentPhysicsWorld);
-		
+
+		// Authored maps start from engine defaults. Otherwise keep the player's
+		// settings from CreateWorld. Resolve this before loading any FleX assets.
+		cFlexSettings settings;
+		if(FlexConfig::LoadMap(pXmlMapData, settings))
+			mpPhysics->InitMapFlexSettings(mpCurrentPhysicsWorld, asFile, settings);
+
 		////////////////////////////////////
 		// Try loading cache
 		LoadCacheFile(asFile);
-
-
-		////////////////////////////////////
-		// Read map data (name for now)
-		cXmlElement* pXmlMapData = (cXmlElement*) pDoc->GetFirstElement("MapData");
 
 		////////////////////////////////////
 		// Load fog

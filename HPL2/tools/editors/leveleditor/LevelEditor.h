@@ -208,7 +208,6 @@ protected:
 	cWidgetMenuItem* mpMainMenuGroup;
 	cWidgetMenuItem* mpMainMenuLevelSettings;
 	cWidgetMenuItem* mpMainMenuFlexSettings;
-	cConfigFile* mpFlexConfig = NULL;
 	cFlexSettingsPanel* mpFlexPanel = NULL;
 	cWidgetMenuItem* mpMainMenuOptions;
 	cWidgetMenuItem* mpMainMenuCompound;

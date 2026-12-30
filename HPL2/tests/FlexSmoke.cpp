@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Headless integration test. Requires a real FleX runtime and GPU.
 #include "impl/CollideShapeNewton.h"
+#include "impl/LowLevelPhysicsNewton.h"
 #include "impl/PhysicsWorldNewton.h"
 #include "impl/FlexWorld.h"
 #include "resources/EntityLoader_Flex.h"
+#include "resources/FlexConfig.h"
 #include "resources/XmlDocument.h"
 #include "FlexMeshTests.h"
 #include "math/Math.h"
 #include "physics/CharacterBody.h"
+#include "physics/Physics.h"
 #include "physics/PhysicsBody.h"
 #include "resources/BinaryBuffer.h"
 #include "system/LowLevelSystem.h"
@@ -118,6 +121,92 @@ namespace
 		Check(asset.Parse(&root, error), "Valid asset rejected");
 		mesh->SetAttribute("Filename", "box.ent");
 		Check(!asset.Parse(&root, error), "Invalid mesh type accepted");
+	}
+
+	void CheckMapSettings()
+	{
+		cFlexSettings authored;
+		authored.mfAdhesion = 0.3f;
+		authored.mfCohesion = 0.2f;
+		authored.mfViscosity = 2.5f;
+		authored.mfSurfaceTension = 0.4f;
+		authored.mfGravity = -3.5f;
+		authored.mfTimeScale = 0;
+		authored.mfRadius = 0.12345678f;
+		authored.mfStaticFriction = 0.7f;
+		authored.mfDynamicFriction = 0.5f;
+		authored.mbAutoParticleFriction = false;
+		authored.mfParticleFriction = 0;
+		authored.mfVorticityConfinement = 12;
+		authored.mfRestDistanceRatio = 0.8f;
+		authored.mfCollisionDistanceRatio = 0.25f;
+		authored.mlIterations = 7;
+		authored.mlSubsteps = 2;
+		authored.mbPlayerCollision = false;
+		authored.mlMaxParticles = 12345;
+		authored.mbSurfaceRendering = authored.mbScreenSpaceReflections = false;
+		authored.mbCaustics = authored.mbGGX = false;
+		authored.mfSurfaceRoughness = 0.9f;
+		authored.mfTurbidity = 3;
+		authored.mfSmoothing = 0.75f;
+		authored.mfAnisotropyScale = 2;
+		authored.mvScatteringColor = cVector3f(0, 0.7654321f, 1);
+
+		cXmlElement map("MapData", nullptr);
+		FlexConfig::SaveMap(&map, authored);
+		cFlexSettings loaded;
+		Check(FlexConfig::LoadMap(&map, loaded) && loaded == authored, "Map lost FleX settings");
+
+		// Invalid or missing attributes leave the caller's baseline intact.
+		cXmlElement partial("MapData", nullptr);
+		Check(!FlexConfig::LoadMap(&partial, loaded), "Missing FleX element overrode the profile");
+		auto* flex = partial.CreateChildElement("FleX");
+		Check(!FlexConfig::LoadMap(&partial, loaded), "Empty FleX element overrode the profile");
+		flex->SetAttribute("Unknown", "1");
+		Check(!FlexConfig::LoadMap(&partial, loaded), "Unknown FleX setting overrode the profile");
+		flex->SetAttribute("Radius", "0.2m");
+		flex->SetAttribute("MaxParticles", "0");
+		flex->SetAttribute("ScatteringColor", "1 2 0");
+		Check(!FlexConfig::LoadMap(&partial, loaded), "Invalid FleX settings overrode the profile");
+		flex->SetAttribute("ParticleFriction", "auto");
+		Check(FlexConfig::LoadMap(&partial, loaded) && loaded.mbAutoParticleFriction &&
+			loaded.GetParticleFriction() == 0.1f * authored.mfDynamicFriction && loaded.HasSameAllocation(authored) &&
+			loaded.mvScatteringColor == authored.mvScatteringColor, "Partial map changed unrelated values");
+	}
+
+	void CheckMapSession()
+	{
+		cLowLevelPhysicsNewton backend;
+		cPhysics physics(&backend);
+		cFlexSettings profile, authored;
+		profile.mfRadius = 0.2f;
+		authored.mlMaxParticles = 1024;
+		physics.SetFlexSettings(profile);
+		auto* legacy = physics.CreateWorld(false);
+		auto* map = physics.CreateWorld(false);
+		physics.InitMapFlexSettings(map, L"one/pool.map", authored);
+		Check(map->GetFlexSettings() == authored && legacy->GetFlexSettings() == profile,
+			"Map settings leaked across worlds");
+		Check(map->EmitFlexFluid(0, 0, 1), "Could not lock authored allocation");
+
+		cFlexSettings edit = authored;
+		edit.mfGravity = -4;
+		edit.mlMaxParticles = 2048;
+		physics.SetFlexSettings(edit, map);
+		Check(map->GetFlexSettings().mfGravity == -4 && map->GetFlexSettings().HasSameAllocation(authored) &&
+			physics.GetFlexSettings(map) == edit && physics.GetFlexSettings() == profile,
+			"Live or pending map settings were applied to the wrong scope");
+		profile.mfGravity = -2;
+		physics.SetFlexSettings(profile);
+		Check(legacy->GetFlexSettings() == profile && map->GetFlexSettings().mfGravity == -4,
+			"Profile edits overwrote an authored map");
+		physics.DestroyWorld(map);
+		auto* other = physics.CreateWorld(false);
+		physics.InitMapFlexSettings(other, L"two/pool.map", authored);
+		auto* reload = physics.CreateWorld(false);
+		physics.InitMapFlexSettings(reload, L"one/pool.cmap", authored);
+		Check(other->GetFlexSettings() == authored && reload->GetFlexSettings() == edit &&
+			physics.CreateWorld(false)->GetFlexSettings() == profile, "Map reload lost session isolation");
 	}
 
 	void CheckCapacity(cPhysicsWorldNewton& world)
@@ -654,6 +743,8 @@ namespace
 	void Run()
 	{
 		CheckAsset();
+		CheckMapSettings();
+		CheckMapSession();
 		RunFlexMeshTests();
 		cPhysicsWorldNewton world;
 		world.SetWorld(nullptr);

@@ -55,6 +55,7 @@ public:
 	~cLevelEditorWorld();
 
 	cXmlElement* GetWorldDataElement(iXmlDocument* apXmlDoc);
+	void LoadWorldData(cXmlElement* apWorldDataElement) override;
 	cXmlElement* GetWorldObjectsElement(cXmlElement* apWorldDataElement);
 	void LoadWorldObjects(cXmlElement* apWorldObjectsElement);
 

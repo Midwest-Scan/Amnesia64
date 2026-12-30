@@ -83,6 +83,21 @@ namespace hpl {
 				mfRestDistanceRatio == other.mfRestDistanceRatio && mfCollisionDistanceRatio == other.mfCollisionDistanceRatio;
 		}
 
+		bool operator==(const cFlexSettings& other) const
+		{
+			return HasSameAllocation(other) &&
+				mfStaticFriction == other.mfStaticFriction && mfDynamicFriction == other.mfDynamicFriction &&
+				mbAutoParticleFriction == other.mbAutoParticleFriction && (mbAutoParticleFriction || mfParticleFriction == other.mfParticleFriction) &&
+				mfAdhesion == other.mfAdhesion && mfCohesion == other.mfCohesion && mfViscosity == other.mfViscosity &&
+				mfSurfaceTension == other.mfSurfaceTension && mfVorticityConfinement == other.mfVorticityConfinement &&
+				mfGravity == other.mfGravity && mfTimeScale == other.mfTimeScale &&
+				mlIterations == other.mlIterations && mlSubsteps == other.mlSubsteps && mbPlayerCollision == other.mbPlayerCollision &&
+				mbSurfaceRendering == other.mbSurfaceRendering && mbScreenSpaceReflections == other.mbScreenSpaceReflections &&
+				mbCaustics == other.mbCaustics && mbGGX == other.mbGGX && mfSurfaceRoughness == other.mfSurfaceRoughness &&
+				mfTurbidity == other.mfTurbidity && mvScatteringColor == other.mvScatteringColor &&
+				mfSmoothing == other.mfSmoothing && mfAnisotropyScale == other.mfAnisotropyScale;
+		}
+
 		void CopyAllocationFrom(const cFlexSettings& other)
 		{
 			mlMaxParticles = other.mlMaxParticles;

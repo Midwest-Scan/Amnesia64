@@ -18,7 +18,6 @@
  */
 
 #include "hpl.h"
-#include "resources/FlexConfig.h"
 using namespace hpl;
 
 #include "LevelEditor.h"
@@ -134,7 +133,6 @@ cLevelEditor::cLevelEditor() : iEditorBase(_W("Maps"), _W("*.map"))
 cLevelEditor::~cLevelEditor()
 {
 	if(mpFlexPanel) hplDelete(mpFlexPanel);
-	if(mpFlexConfig) hplDelete(mpFlexConfig);
 	OnSaveConfig();
 }
 
@@ -511,28 +509,10 @@ void cLevelEditor::UpdateEditMenu()
 
 void cLevelEditor::OnInit()
 {
-	// Match the game's profile, including first launch before it has been saved.
-	cConfigFile init(_W("config/main_init.cfg"));
-	init.Load();
-	const tWString root = cString::AddSlashAtEndW(cPlatform::GetSystemSpecialPath(eSystemPath_Personal)) + _W("Amnesia/");
-	const tWString folder = root + init.GetStringW("Directories","MainSaveFolder",_W("Main")) + _W("/");
-	const tWString path = folder + _W("main_settings.cfg");
-	const bool firstRun = !cPlatform::FileExists(path);
-	const tWString defaults = init.GetStringW("ConfigFiles","DefaultMainSettingsSDL2",_W("config/default_main_settings_sdl2.cfg"));
-	mpFlexConfig = hplNew(cConfigFile, (firstRun ? defaults : path));
-	if(mpFlexConfig->Load())
+	mpFlexPanel = hplNew(cFlexSettingsPanel, (mpEngine, [this](const cFlexSettings& settings)
 	{
-		if(firstRun)
-		{
-			if(!cPlatform::FolderExists(root)) cPlatform::CreateFolder(root);
-			if(!cPlatform::FolderExists(folder)) cPlatform::CreateFolder(folder);
-			mpFlexConfig->SetFileLocation(path);
-		}
-		mpEngine->GetPhysics()->SetFlexSettings(FlexConfig::Load(mpFlexConfig));
-		mpFlexPanel = hplNew(cFlexSettingsPanel, (mpEngine, mpFlexConfig, true));
-	}
-	else
-		Warning("Cannot load main settings. Using default FleX preview settings.\n");
+		AddAction(hplNew(cLevelEditorActionSetFlexSettings, (mpEditorWorld, settings)));
+	}));
 
 	/////////////////////////////////////////////////////////
 	// Add any extra dirs to resources!

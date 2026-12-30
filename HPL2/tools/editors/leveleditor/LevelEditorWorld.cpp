@@ -27,6 +27,7 @@
 
 #include "impl/FlexMesh.h"
 #include "resources/EntityLoader_Flex.h"
+#include "resources/FlexConfig.h"
 #include <limits>
 
 #include "../common/EditorBaseClasses.h"
@@ -65,6 +66,7 @@ bool cLevelEditorWorld::Save(iXmlDocument* apXmlDoc)
 	// part of the initial allocation. Future outflow depends on the simulation.
 	cEngine* engine = mpEditor->GetEngine();
 	const cFlexSettings& settings = engine->GetPhysics()->GetFlexSettings();
+	FlexConfig::SaveMap(GetWorldDataElement(apXmlDoc), settings);
 	const float spacing = settings.GetSpacing();
 	cFlexMeshCache samples(cFlexSettings::ParticleLimit, spacing);
 	std::map<tString, float> expansions;
@@ -160,6 +162,17 @@ bool cLevelEditorWorld::Save(iXmlDocument* apXmlDoc)
 cXmlElement* cLevelEditorWorld::GetWorldDataElement(iXmlDocument* apXmlDoc)
 {
 	return apXmlDoc->GetFirstElement("MapData");
+}
+
+//-------------------------------------------------------------------------
+
+void cLevelEditorWorld::LoadWorldData(cXmlElement* mapData)
+{
+	iEditorWorld::LoadWorldData(mapData);
+	// A legacy level starts from engine defaults, independent of the designer's profile.
+	cFlexSettings settings;
+	FlexConfig::LoadMap(mapData, settings);
+	mpEditor->GetEngine()->GetPhysics()->SetFlexSettings(settings);
 }
 
 //-------------------------------------------------------------------------
@@ -283,6 +296,7 @@ void cLevelEditorWorld::SaveWorldObjects(cXmlElement* apWorldObjectsElement, tEn
 void cLevelEditorWorld::Reset()
 {
 	iEditorWorld::Reset();
+	mpEditor->GetEngine()->GetPhysics()->SetFlexSettings(cFlexSettings());
 
 	mlComboID = 0;
 	ClearStaticObjectCombos();
