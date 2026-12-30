@@ -215,11 +215,14 @@ namespace hpl {
 		}
 	}
 
-	bool iPhysicsWorld::SetFlexSettings(const cFlexSettings& settings)
+	bool iPhysicsWorld::SetFlexSettings(cFlexSettings settings)
 	{
 		if(!settings.IsValid()) return false;
+		settings.mlMaxDiffuseParticles = cFlexSettings::RoundDiffuseCapacity(settings.mlMaxDiffuseParticles);
 		if(IsFlexAllocationLocked() && !settings.HasSameAllocation(mFlexSettings))
 			return false;
+		if(mpFlex && mFlexSettings.mbDiffuseParticles && !settings.mbDiffuseParticles)
+			mpFlex->ClearDiffuse();
 		mFlexSettings = settings;
 		return true;
 	}
@@ -439,6 +442,12 @@ namespace hpl {
 		}
 	}
 
+	cFlexParticleStats iPhysicsWorld::GetFlexParticleStats() const
+	{
+		if(mpFlex) return mpFlex->GetParticleStats();
+		return {0, mFlexSettings.mlMaxParticles, 0, mFlexSettings.mlMaxDiffuseParticles};
+	}
+
 	const std::vector<cVector3f>& iPhysicsWorld::GetFlexParticles() const
 	{
 		static const std::vector<cVector3f> empty;
@@ -449,6 +458,12 @@ namespace hpl {
 	{
 		static const std::vector<cFlexSurfaceParticle> empty;
 		return mpFlex && mFlexSettings.mbSurfaceRendering ? mpFlex->GetSurfaceParticles() : empty;
+	}
+
+	const std::vector<cFlexDiffuseParticle>& iPhysicsWorld::GetFlexDiffuseParticles() const
+	{
+		static const std::vector<cFlexDiffuseParticle> empty;
+		return mpFlex && mFlexSettings.mbDiffuseParticles ? mpFlex->GetDiffuseParticles() : empty;
 	}
 	
 	//-----------------------------------------------------------------------

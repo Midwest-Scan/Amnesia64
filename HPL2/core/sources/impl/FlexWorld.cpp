@@ -189,9 +189,20 @@ namespace flex {
 			NvFlexSolverDesc desc;
 			mpApi->SetSolverDescDefaults(&desc);
 			desc.maxParticles = mlMaxParticles;
+			// FleX fixes both pool sizes at creation. Reserve the diffuse pool
+			// independently so enabling spray never resamples the world.
 			desc.maxDiffuseParticles = 0;
+			if(mpApi->GetDiffuseParticles && mpApi->SetDiffuseParticles)
+				desc.maxDiffuseParticles = cFlexSettings::RoundDiffuseCapacity(settings.mlMaxDiffuseParticles);
 			desc.maxNeighborsPerParticle = cFlexSettings::MaxNeighborsPerParticle;
 			mpSolver = mpApi->CreateSolver(mpApi->mpLibrary, &desc);
+			if(!mpSolver && desc.maxDiffuseParticles && !cRuntime::Failed())
+			{
+				Warning("FleX could not allocate the diffuse pool. Retrying without spray and foam.\n");
+				desc.maxDiffuseParticles = 0;
+				mpSolver = mpApi->CreateSolver(mpApi->mpLibrary, &desc);
+			}
+			mlDiffuseCapacity = desc.maxDiffuseParticles;
 			if(!mpSolver || !mReadback.Reserve(*mpApi, mlMaxParticles)) return false;
 
 			// In metres. Leave numPlanes zero: even the floor comes from Newton.
@@ -313,6 +324,18 @@ namespace flex {
 			mvParticles.clear();
 			mvPrevious.clear();
 			mvSurface.clear();
+			ClearDiffuse();
+		}
+
+		void ClearDiffuse() override
+		{
+			// Forget unread results too. A warm solver may survive F7, a live
+			// toggle or a drain and receive a fresh inflow on the very next step.
+			if(mbDiffuseActive && !cRuntime::Failed())
+				mpApi->SetDiffuseParticles(mpSolver, mDiffusePositions.Get(), mDiffuseVelocities.Get(), 0);
+			mbDiffuseActive = mbDiffusePending = false;
+			mlActiveDiffuse = 0;
+			mvDiffuse.clear();
 		}
 
 		int AddRigid(const std::vector<cVector3f>& samples, const cMatrixf& transform,
@@ -457,6 +480,7 @@ namespace flex {
 
 		bool Update(iPhysicsWorld& world, float dt, cFlexFlows* flows) override
 		{
+			if(cRuntime::Failed()) return false;
 			const auto& settings = world.GetFlexSettings();
 			dt *= settings.mfTimeScale;
 			// Newton keeps moving during a FleX pause. Do not integrate a zero step
@@ -490,7 +514,7 @@ namespace flex {
 			}
 			if(mbRigidsDirty && !SyncRigids()) return false;
 			if(!SyncBodies(world)) return false;
-			mpApi->SetActiveCount(mpSolver, mlRigidParticles + static_cast<int>(mvParticles.size()));
+			mpApi->SetActiveCount(mpSolver, ActiveParticleCount());
 			mbWasPaused = false;
 			const cVector3f gravity = world.GetFlexGravity();
 			for(int i = 0; i < 3; ++i) mParams.gravity[i] = gravity.v[i];
@@ -504,6 +528,7 @@ namespace flex {
 			mParams.surfaceTension = settings.mfSurfaceTension;
 			mParams.vorticityConfinement = settings.mfVorticityConfinement;
 			PrepareSurface(settings);
+			PrepareDiffuse(settings);
 			mpApi->SetParams(mpSolver, &mParams);
 			mpApi->UpdateSolver(mpSolver, dt, settings.mlSubsteps, false);
 
@@ -520,8 +545,14 @@ namespace flex {
 			if(mParams.smoothing > 0) mpApi->GetSmoothParticles(mpSolver, mSmooth.Get(), &range);
 			if(mParams.anisotropyScale > 0)
 				mpApi->GetAnisotropy(mpSolver, mAxes[0].Get(), mAxes[1].Get(), mAxes[2].Get(), &range);
+			if(mbDiffuseActive)
+			{
+				mpApi->GetDiffuseParticles(mpSolver, mDiffusePositions.Get(), mDiffuseVelocities.Get(), mDiffuseCount.Get());
+				mlActiveDiffuse = -1;
+				mbDiffusePending = true;
+			}
 			mpApi->Flush(mpApi->mpLibrary);
-			return !HasRigids() || ReadRigidPoses(dt);
+			return !cRuntime::Failed() && (!HasRigids() || ReadRigidPoses(dt));
 		}
 
 		const std::vector<cVector3f>& GetParticles() override
@@ -579,6 +610,42 @@ namespace flex {
 			return mvSurface;
 		}
 
+		cFlexParticleStats GetParticleStats() override
+		{
+			return {ActiveParticleCount(), mlMaxParticles, ActiveDiffuseCount(), mlDiffuseCapacity};
+		}
+
+		const std::vector<cFlexDiffuseParticle>& GetDiffuseParticles() override
+		{
+			if(!mbDiffusePending) return mvDiffuse;
+			mbDiffusePending = false;
+			mvDiffuse.clear();
+			const int n = ActiveDiffuseCount();
+			if(!n) return mvDiffuse;
+
+			const cFloat4* p = mDiffusePositions.Map();
+			const cFloat4* v = mDiffuseVelocities.Map();
+			if(p && v)
+			{
+				// Both FleX 1.2 backends return remaining seconds in position.w.
+				// A lifetime reduction can leave older samples above the new limit.
+				const float invLifetime = 1.0f / mParams.diffuseLifetime;
+				for(int i = 0; i < n; ++i)
+				{
+					const cVector3f position(p[i].x, p[i].y, p[i].z);
+					const cVector3f velocity(v[i].x, v[i].y, v[i].z);
+					if(!std::isfinite(position.SqrLength()) || !std::isfinite(velocity.SqrLength()) ||
+						!(p[i].w > 0) || !std::isfinite(p[i].w)) continue;
+					if(Drained(mvDrains, position, position)) continue;
+					mvDiffuse.push_back({position, velocity, (std::min)(1.0f, p[i].w * invLifetime)});
+				}
+			}
+			else Warning("FleX diffuse particle readback failed.\n");
+			if(p) mDiffusePositions.Unmap();
+			if(v) mDiffuseVelocities.Unmap();
+			return mvDiffuse;
+		}
+
 		void ForgetBody(iPhysicsBody* body) override
 		{
 			auto it = mBodies.find(body);
@@ -590,6 +657,27 @@ namespace flex {
 		}
 
 	private:
+		int ActiveParticleCount() const { return mlRigidParticles + static_cast<int>(mvParticles.size()); }
+
+		// Share the queued count between stats and rendering. Hidden or drained
+		// tracers can still occupy solver slots even if Lux draws fewer quads.
+		int ActiveDiffuseCount()
+		{
+			if(mlActiveDiffuse >= 0) return mlActiveDiffuse;
+			const int* count = mDiffuseCount.Map();
+			if(count)
+			{
+				mlActiveDiffuse = *count;
+				mDiffuseCount.Unmap();
+			}
+			if(mlActiveDiffuse < 0 || mlActiveDiffuse > mlDiffuseCapacity)
+			{
+				Warning("Invalid FleX diffuse particle count %d. Skipping this frame.\n", mlActiveDiffuse);
+				mlActiveDiffuse = 0;
+			}
+			return mlActiveDiffuse;
+		}
+
 		// A central sample and up to three concentric layers. A layer at n
 		// rest distances has roughly 4*pi*n^2 sites. Use a Fibonacci sphere
 		// so the outside stays round even when viewed along a grid diagonal.
@@ -827,6 +915,7 @@ namespace flex {
 			mvParticles.resize(remaining);
 			mvSurface.clear();
 			mlSurfacePending = 0;
+			if(!remaining) ClearDiffuse();
 			return true;
 		}
 
@@ -976,6 +1065,36 @@ namespace flex {
 				for(const auto& p : mvNewParticles) mvParticles.emplace_back(p.x, p.y, p.z);
 			}
 			return true;
+		}
+
+		void PrepareDiffuse(const cFlexSettings& settings)
+		{
+			// FleX 1.2 can repeat the previous step's emission count at zero.
+			// Use a high threshold to stop spawning while existing spray ages.
+			mParams.diffuseThreshold = (std::numeric_limits<float>::max)();
+			mParams.diffuseBuoyancy = settings.mfDiffuseBuoyancy;
+			mParams.diffuseDrag = settings.mfDiffuseDrag;
+			mParams.diffuseBallistic = settings.mlDiffuseBallistic;
+			mParams.diffuseLifetime = settings.mfDiffuseLifetime;
+			if(!settings.mbDiffuseParticles || !mlDiffuseCapacity || mvParticles.empty())
+			{
+				if(mbDiffuseActive) ClearDiffuse();
+				return;
+			}
+			if(!mbDiffuseActive)
+			{
+				if(settings.mfDiffuseThreshold == 0) return;
+				if(!mDiffusePositions.Reserve(*mpApi, mlDiffuseCapacity) ||
+					!mDiffuseVelocities.Reserve(*mpApi, mlDiffuseCapacity) || !mDiffuseCount.Reserve(*mpApi, 1))
+				{
+					Warning("FleX diffuse readback unavailable. Disabling spray and foam for this solver.\n");
+					mlDiffuseCapacity = 0;
+					return;
+				}
+				mvDiffuse.reserve(mlDiffuseCapacity);
+				mbDiffuseActive = true;
+			}
+			if(settings.mfDiffuseThreshold > 0) mParams.diffuseThreshold = settings.mfDiffuseThreshold;
 		}
 
 		void PrepareSurface(const cFlexSettings& settings)
@@ -1309,6 +1428,11 @@ namespace flex {
 		int mlSurfacePending = 0;
 		bool mbSmoothFailed = false, mbAxesFailed = false;
 		cBuffer<cFloat4> mSmooth, mAxes[3];
+		int mlDiffuseCapacity = 0, mlActiveDiffuse = 0;
+		bool mbDiffuseActive = false, mbDiffusePending = false;
+		std::vector<cFlexDiffuseParticle> mvDiffuse;
+		cBuffer<cFloat4> mDiffusePositions, mDiffuseVelocities;
+		cBuffer<int> mDiffuseCount;
 		cBuffer<cFloat4> mSpawn, mReadback;
 		cBuffer<cFloat3> mVelocity;
 		cBuffer<int> mPhases, mActive;

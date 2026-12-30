@@ -288,6 +288,7 @@ cLuxFlexRenderer::~cLuxFlexRenderer()
 	if(mpCaustics) hplDelete(mpCaustics);
 	if(mpTargets) hplDelete(mpTargets);
 	if(mpBuffer) hplDelete(mpBuffer);
+	if(mpDiffuseBuffer) hplDelete(mpDiffuseBuffer);
 }
 
 bool cLuxFlexRenderer::PrepareSurface(cRendererCallbackFunctions* f)
@@ -428,6 +429,8 @@ void cLuxFlexRenderer::Draw(cRendererCallbackFunctions* f, iPhysicsWorld* world)
 		f->SetVertexBuffer(mpBuffer);
 		f->DrawCurrent();
 	}
+	if(settings.mbDiffuseParticles && settings.mfDiffuseOpacity > 0 && !mbDiffuseFailed)
+		DrawDiffuse(f,world,surface);
 	f->SetVertexBuffer(NULL);
 	f->SetTextureRange(NULL,0,3);
 	f->SetProgram(NULL);
@@ -481,6 +484,60 @@ static void SetFluidLight(cRendererCallbackFunctions* f, iGpuProgram* program)
 	const cVector3f v = cMath::MatrixMul(f->GetFrustum()->GetViewMatrix(),best->GetWorldPosition());
 	program->SetVec4f(pos,v.x,v.y,v.z,best->GetRadius());
 	program->SetColor4f(program->GetVariableId("lightColor"),best->GetDiffuseColor());
+}
+
+void cLuxFlexRenderer::DrawDiffuse(cRendererCallbackFunctions* f, iPhysicsWorld* world, bool surface)
+{
+	const auto& particles = world->GetFlexDiffuseParticles();
+	if(particles.empty()) return;
+	const auto& settings = world->GetFlexSettings();
+	f->SetVertexBuffer(NULL);
+	if(!ReserveDiffuse(settings.mlMaxDiffuseParticles)) return;
+
+	float* center = mpDiffuseBuffer->GetFloatArray(eVertexBufferElement_Position);
+	float* motion = mpDiffuseBuffer->GetFloatArray(eVertexBufferElement_Texture1);
+	for(const auto& p : particles)
+	{
+		WriteQuad(center,p.mvPosition);
+		for(int i = 0; i < 4; ++i)
+		{
+			*motion++ = p.mvVelocity.x;
+			*motion++ = p.mvVelocity.y;
+			*motion++ = p.mvVelocity.z;
+			*motion++ = p.mfLife;
+		}
+	}
+	const int count = static_cast<int>(particles.size());
+	mpDiffuseBuffer->UpdateVertexPrefix(eVertexElementFlag_Position | eVertexElementFlag_Texture1,count * 4);
+	mpDiffuseBuffer->SetElementNum(count * 6);
+
+	// The main depth buffer already contains the water. Use the original
+	// opaque depth to keep bubbles just below the surface visible.
+	auto* program = mDiffuse.mpProgram;
+	f->SetProgram(program);
+	program->SetFloat(program->GetVariableId("radius"),settings.GetSpacing() * settings.mfDiffuseScale);
+	program->SetFloat(program->GetVariableId("opacity"),settings.mfDiffuseOpacity);
+	program->SetInt(program->GetVariableId("hasSurface"),surface);
+	if(surface)
+	{
+		// DrawSurface leaves the scene, opaque depth and filtered surface on units 0-2.
+		const cVector2l size = mpTargets->mvSize;
+		const cVector2l pos = f->GetRenderTargetPos();
+		auto* scene = mpGfx->GetCurrentFrameBuffer();
+		const int height = scene ? scene->GetSize().y : mpGfx->GetScreenSizeInt().y;
+		program->SetVec2f(program->GetVariableId("pixel"),1.0f/size.x,1.0f/size.y);
+		program->SetVec2f(program->GetVariableId("viewportOrigin"),float(pos.x),float(height - size.y - pos.y));
+		program->SetFloat(program->GetVariableId("turbidity"),settings.mfTurbidity);
+		SetFluidLight(f,program);
+		f->SetDepthTest(false);
+	}
+	f->SetDepthWrite(false);
+	f->SetBlendMode(eMaterialBlendMode_Alpha);
+	f->SetVertexBuffer(mpDiffuseBuffer);
+	f->DrawCurrent();
+	f->SetBlendMode(eMaterialBlendMode_None);
+	f->SetDepthWrite(true);
+	f->SetDepthTest(true);
 }
 
 // Reuse the two separable filter pairs for camera and spotlight depth.
@@ -721,42 +778,71 @@ void cLuxFlexRenderer::DrawSurface(cRendererCallbackFunctions* f, const cFlexSet
 	}
 }
 
-bool cLuxFlexRenderer::ReserveParticles(int capacity, bool axes)
+enum class eFlexQuad { Sphere, Ellipsoid, Diffuse };
+
+static iVertexBuffer* CreateParticleBuffer(iLowLevelGraphics* gfx, int capacity, eFlexQuad type)
 {
-	if(capacity < 1 || capacity > cFlexSettings::ParticleLimit) return false;
-	if(mpBuffer && mpBuffer->GetVertexNum() >= capacity * 4 && (!axes || mbHasAxes)) return true;
-
-	if(mpBuffer) hplDelete(mpBuffer);
-	mpBuffer = mpGfx->CreateVertexBuffer(eVertexBufferType_Hardware,eVertexBufferDrawType_Tri,
+	auto* buffer = gfx->CreateVertexBuffer(eVertexBufferType_Hardware,eVertexBufferDrawType_Tri,
 		eVertexBufferUsageType_Stream,capacity * 4,capacity * 6);
-	if(!mpBuffer) return false;
+	if(!buffer) return NULL;
 
-	mpBuffer->CreateElementArray(eVertexBufferElement_Position,eVertexBufferElementFormat_Float,3);
-	mpBuffer->CreateElementArray(eVertexBufferElement_Texture0,eVertexBufferElementFormat_Float,2);
-	mpBuffer->ResizeArray(eVertexBufferElement_Position,capacity * 4 * 3);
-	mbHasAxes = axes;
-	if(axes)
+	const auto add = [&](eVertexBufferElement element, int components)
+	{
+		buffer->CreateElementArray(element,eVertexBufferElementFormat_Float,components);
+		buffer->ResizeArray(element,capacity * 4 * components);
+	};
+	add(eVertexBufferElement_Position,3);
+	add(eVertexBufferElement_Texture0,2);
+	if(type == eFlexQuad::Diffuse)
+		add(eVertexBufferElement_Texture1,4); // Velocity and remaining life.
+	else if(type == eFlexQuad::Ellipsoid)
 	{
 		for(auto e : {eVertexBufferElement_Texture1,eVertexBufferElement_Texture2,eVertexBufferElement_Texture3})
-		{
-			mpBuffer->CreateElementArray(e,eVertexBufferElementFormat_Float,3);
-			mpBuffer->ResizeArray(e,capacity * 4 * 3);
-		}
+			add(e,3);
 	}
-	// Quad corners and topology are immutable. Only centers and axes change per frame.
-	mpBuffer->ResizeArray(eVertexBufferElement_Texture0,capacity * 8);
-	mpBuffer->ResizeIndices(capacity * 6);
-	float* uv = mpBuffer->GetFloatArray(eVertexBufferElement_Texture0);
-	unsigned int* indices = mpBuffer->GetIndices();
+	// Quad corners and topology are immutable for all three streams.
+	buffer->ResizeIndices(capacity * 6);
+	float* uv = buffer->GetFloatArray(eVertexBufferElement_Texture0);
+	unsigned int* indices = buffer->GetIndices();
 	const float corners[] = {-1,-1, -1,1, 1,1, 1,-1};
 	for(int i = 0; i < capacity; ++i)
 	{
 		uv = std::copy_n(corners,8,uv);
 		for(int j : {0, 1, 2, 2, 3, 0}) *indices++ = i * 4 + j;
 	}
-	if(mpBuffer->Compile(0)) return true;
-	hplDelete(mpBuffer);
-	mpBuffer = NULL;
+	if(buffer->Compile(0)) return buffer;
+	hplDelete(buffer);
 	Warning("FleX vertex buffer creation failed.\n");
-	return false;
+	return NULL;
+}
+
+bool cLuxFlexRenderer::ReserveParticles(int capacity, bool axes)
+{
+	if(capacity < 1 || capacity > cFlexSettings::ParticleLimit) return false;
+	if(mpBuffer && mpBuffer->GetVertexNum() >= capacity * 4 && (!axes || mbHasAxes)) return true;
+	if(mpBuffer) hplDelete(mpBuffer);
+	mbHasAxes = axes;
+	mpBuffer = CreateParticleBuffer(mpGfx,capacity,axes ? eFlexQuad::Ellipsoid : eFlexQuad::Sphere);
+	return mpBuffer != NULL;
+}
+
+bool cLuxFlexRenderer::ReserveDiffuse(int capacity)
+{
+	if(mbDiffuseFailed || capacity < 1 || capacity > cFlexSettings::DiffuseParticleLimit) return false;
+	if(mpDiffuseBuffer && mpDiffuseBuffer->GetVertexNum() >= capacity * 4) return true;
+	if(!mDiffuse.mpProgram && (mpGfx->GetCaps(eGraphicCaps_MaxTextureImageUnits) < 3 ||
+		mpGfx->GetCaps(eGraphicCaps_MaxTextureCoordUnits) < 2 ||
+		!mDiffuse.Create(mpGfx,"FlexDiffuse",DiffuseVS,DiffuseFS) ||
+		!mDiffuse.mpProgram->SetSamplerToUnit("scene",0) ||
+		!mDiffuse.mpProgram->SetSamplerToUnit("opaqueDepth",1) ||
+		!mDiffuse.mpProgram->SetSamplerToUnit("surface",2)))
+	{
+		Warning("FleX diffuse shader unavailable. Continuing without spray.\n");
+		mbDiffuseFailed = true;
+		return false;
+	}
+	if(mpDiffuseBuffer) hplDelete(mpDiffuseBuffer);
+	mpDiffuseBuffer = CreateParticleBuffer(mpGfx,capacity,eFlexQuad::Diffuse);
+	mbDiffuseFailed = mpDiffuseBuffer == NULL;
+	return !mbDiffuseFailed;
 }

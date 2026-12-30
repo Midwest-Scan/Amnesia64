@@ -11,6 +11,7 @@ public:
 	~cLuxFlexRenderer();
 
 	bool ReserveParticles(int alCapacity, bool abAxes);
+	bool ReserveDiffuse(int alCapacity);
 	void Draw(cRendererCallbackFunctions* apFunctions, iPhysicsWorld* apWorld);
 
 private:
@@ -33,13 +34,16 @@ private:
 	void FilterDepth(cRendererCallbackFunctions* apFunctions, iFrameBuffer** apBuffers,
 		iTexture** apTextures, const cVector2f& avPixel, float afSampleScale, bool abLight);
 	void DrawSurface(cRendererCallbackFunctions* apFunctions, const cFlexSettings& aSettings, cLightSpot* apLight, float afZoom);
+	void DrawDiffuse(cRendererCallbackFunctions* apFunctions, iPhysicsWorld* apWorld, bool abSurface);
 
 	iLowLevelGraphics* mpGfx;
-	cProgram mSpheres, mEllipsoids, mFilter, mComposite;
+	cProgram mSpheres, mEllipsoids, mFilter, mComposite, mDiffuse;
 	cTargets* mpTargets = NULL;
 	cCaustics* mpCaustics = NULL;
 	bool mbCausticsFailed = false;
 	iVertexBuffer* mpBuffer = NULL;
+	iVertexBuffer* mpDiffuseBuffer = NULL;
+	bool mbDiffuseFailed = false;
 	bool mbHasAxes = false;
 	bool mbSurfaceFailed = false;
 };

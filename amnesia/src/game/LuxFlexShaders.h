@@ -40,6 +40,77 @@ void main()
 }
 )glsl";
 
+// Native diffuse samples are passive tracers. Give airborne spray a short
+// streak along its projected motion without stretching slow surface foam.
+static const char* DiffuseVS = R"glsl(#version 120
+uniform float radius, opacity;
+uniform vec4 lightPosition, lightColor;
+uniform vec3 roomCenter, roomHalfSize, roomLight;
+varying vec2 corner;
+varying vec3 lighting;
+varying float depth, alpha;
+void main()
+{
+	vec3 p = (gl_ModelViewMatrix * gl_Vertex).xyz;
+	vec3 v = mat3(gl_ModelViewMatrix) * gl_MultiTexCoord1.xyz;
+	depth = -p.z;
+	vec2 motion = v.xy + p.xy * (v.z / max(depth,0.001));
+	float speed = length(motion);
+	vec2 axis = speed > 0.001 ? motion / speed : vec2(1.0,0.0);
+	float stretch = 1.0 + min(2.5,0.004 * speed / radius);
+	corner = gl_MultiTexCoord0.xy;
+	p.xy += radius * (axis * corner.x * stretch + vec2(-axis.y,axis.x) * corner.y);
+	gl_Position = gl_ProjectionMatrix * vec4(p,1.0);
+	alpha = opacity * smoothstep(0.0,0.25,gl_MultiTexCoord1.w) / sqrt(stretch);
+	alpha *= smoothstep(0.0,4.0 * radius,depth);
+
+	lighting = vec3(0.0);
+	if(all(lessThan(abs(gl_Vertex.xyz - roomCenter),roomHalfSize)))
+		lighting = roomLight;
+	if(lightPosition.w > 0.0)
+	{
+		vec3 offset = (lightPosition.xyz - p) / lightPosition.w;
+		lighting += lightColor.rgb * lightColor.a * max(0.0,1.0 - dot(offset,offset));
+	}
+}
+)glsl";
+
+static const char* DiffuseFS = R"glsl(#version 120
+uniform sampler2D scene, opaqueDepth, surface;
+uniform vec2 pixel, viewportOrigin;
+uniform float radius, turbidity;
+uniform bool hasSurface;
+varying vec2 corner;
+varying vec3 lighting;
+varying float depth, alpha;
+void main()
+{
+	float d = 1.0 - dot(corner,corner);
+	if(d <= 0.0) discard;
+	float coverage = alpha * d * smoothstep(0.0,0.4,d);
+	vec3 color = vec3(0.87,0.95,1.0);
+	if(hasSurface)
+	{
+		vec2 uv = (gl_FragCoord.xy - viewportOrigin) * pixel;
+		float z = texture2D(opaqueDepth,uv).r;
+		float solid = gl_ProjectionMatrix[3][2] / (2.0 * z - 1.0 + gl_ProjectionMatrix[2][2]);
+		if(solid <= depth) discard;
+		coverage *= smoothstep(0.0,radius,solid - depth);
+
+		// Fade submerged bubbles through the front layer of water. A zero
+		// inverse depth denotes a dry pixel, including spray above the pool.
+		float invZ = texture2D(surface,uv).r;
+		float submerged = max(0.0,depth - 1.0 / max(invZ,0.00001));
+		float foam = exp(-6.0 * submerged);
+		color = mix(vec3(0.35,0.74,0.86),color,foam);
+		coverage *= foam * exp(-turbidity * submerged);
+		float ambient = dot(texture2D(scene,uv).rgb,vec3(0.30,0.59,0.11));
+		color *= clamp(lighting + vec3(smoothstep(0.0,0.35,ambient)),0.0,1.0);
+	}
+	gl_FragColor = vec4(color,coverage);
+}
+)glsl";
+
 static const char* EllipsoidVS = R"glsl(#version 120
 uniform float spacing;
 varying vec3 ray, localOrigin, rowX, rowY, rowZ;

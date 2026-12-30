@@ -20,7 +20,7 @@ namespace hpl { class cConfigFile; class cXmlElement; namespace FlexConfig
 	bool LoadMap(cXmlElement* mapData, cFlexSettings& settings);
 	void SaveMap(cXmlElement* mapData, const cFlexSettings& settings);
 
-	bool ParseCount(const tString& text, int& value, int maximum);
+	bool ParseCount(const tString& text, int& value, int maximum, int minimum = 1);
 	bool ParseFloat(const tString& text, float& value, float maximum = (std::numeric_limits<float>::max)(), float minimum = 0.0f);
 	tString FormatFloat(float value);
 }

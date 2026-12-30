@@ -591,7 +591,8 @@ void cLuxInputHandler::CloseFlexMenu()
 
 void cLuxInputHandler::Reset()
 {
-	mbFlexGun = mbFlexFiring = false;
+	// Keep the F6 mode and speed for the session. A new map needs a fresh press.
+	mbFlexFiring = false;
 	CloseFlexMenu();
 }
 
@@ -1073,12 +1074,6 @@ bool cLuxInputHandler::CanFireFlexGun() const
 		mpPlayer->GetCurrentMoveStateData()->GetAllowsInteraction();
 }
 
-void cLuxInputHandler::ShowFlexGunSpeed()
-{
-	gpBase->mpMessageHandler->SetMessage(mbFlexGun ?
-		_W("FleX gun ") + cString::ToStringW(mlFlexGunSpeed) + _W(" m/s") : _W("FleX gun off"), 1.5f);
-}
-
 static bool GetFlexNozzle(iPhysicsWorld* apWorld, cCamera* apCamera, float speed, cMatrixf& nozzle)
 {
 	const cFlexSettings& settings = apWorld->GetFlexSettings();
@@ -1146,7 +1141,6 @@ void cLuxInputHandler::UpdateGamePlayerInput(bool abRightPressed)
 	{
 		mbFlexGun = !mbFlexGun;
 		mbFlexFiring = false;
-		ShowFlexGunSpeed();
 	}
 	const bool clearFluid = mpInput->BecameTriggerd(eLuxAction_ClearFlexParticles);
 	if(clearFluid)
@@ -1276,7 +1270,6 @@ void cLuxInputHandler::UpdateGamePlayerInput(bool abRightPressed)
 	if(useGun && wheel)
 	{
 		mlFlexGunSpeed = int(cMath::Clamp(float(mlFlexGunSpeed) + wheel, 0, cFlexArea::MaxSpeed));
-		ShowFlexGunSpeed();
 	}
 	else if(!holding && !useGun)
 	{

@@ -75,7 +75,7 @@ namespace hpl {
 		iPhysicsWorld* CreateWorld(bool abAddSurfaceData);
 		void DestroyWorld(iPhysicsWorld* apWorld);
 		// Supplying an authored world scopes edits to that map for this engine session.
-		void SetFlexSettings(const cFlexSettings& aSettings, iPhysicsWorld* apWorld = nullptr);
+		void SetFlexSettings(cFlexSettings aSettings, iPhysicsWorld* apWorld = nullptr);
 		// The requested allocation may differ from a running world's fixed allocation.
 		const cFlexSettings& GetFlexSettings(const iPhysicsWorld* apWorld = nullptr) const;
 		void InitMapFlexSettings(iPhysicsWorld* apWorld, const tWString& asFile, const cFlexSettings& aSettings);

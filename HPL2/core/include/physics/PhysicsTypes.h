@@ -42,6 +42,19 @@ namespace hpl {
 		static constexpr float MaxSurfaceTension = 1, MaxVorticityConfinement = 200;
 		static constexpr float MaxGravity = 50, MinTimeScale = 0.01f, MaxTimeScale = 2;
 		static constexpr int MaxIterations = 10, MaxSubsteps = 10;
+		static constexpr int DiffuseParticleLimit = 1048576;
+		// FleX 1.2 CUDA can corrupt saturated pools with a partial final block.
+		// Use the same allocation in both backends so maps remain portable.
+		static constexpr int DiffuseCapacityAlignment = 256;
+		static constexpr int RoundDiffuseCapacity(int count)
+		{
+			if(count < 1 || count > DiffuseParticleLimit) return count;
+			return ((count - 1) / DiffuseCapacityAlignment + 1) * DiffuseCapacityAlignment;
+		}
+
+		static constexpr float MaxDiffuseThreshold = 1000000, MaxDiffuseBuoyancy = 10, MaxDiffuseDrag = 10;
+		static constexpr float MinDiffuseLifetime = 0.01f, MaxDiffuseLifetime = 30;
+		static constexpr float MinDiffuseScale = 0.01f, MaxDiffuseScale = 2;
 
 		int mlMaxParticles = DefaultMaxParticles;
 		float mfRadius = 0.1f;
@@ -72,14 +85,26 @@ namespace hpl {
 		float mfSmoothing = 1.0f;
 		float mfAnisotropyScale = 1.25f;
 
+		// Spray and foam use a separate particle pool.
+		bool mbDiffuseParticles = true;
+		int mlMaxDiffuseParticles = 16384;
+		float mfDiffuseThreshold = 10000.0f;
+		float mfDiffuseBuoyancy = 1.0f;
+		float mfDiffuseDrag = 0.8f;
+		int mlDiffuseBallistic = 4;
+		float mfDiffuseLifetime = 2.0f;
+		float mfDiffuseScale = 0.16f; // Radius in fluid rest distances.
+		float mfDiffuseOpacity = 0.5f;
+
 		float GetParticleFriction() const { return mbAutoParticleFriction ? 0.1f * mfDynamicFriction : mfParticleFriction; }
 		float GetSpacing() const { return mfRadius * mfRestDistanceRatio; }
 		float GetCollisionDistance() const { return GetSpacing() * mfCollisionDistanceRatio; }
 
-		// Solver storage, sampled rigid meshes and existing fluid share this scale.
+		// Changing either pool's capacity or the sampling scale requires a new solver.
 		bool HasSameAllocation(const cFlexSettings& other) const
 		{
-			return mlMaxParticles == other.mlMaxParticles && mfRadius == other.mfRadius &&
+			return mlMaxParticles == other.mlMaxParticles && mlMaxDiffuseParticles == other.mlMaxDiffuseParticles &&
+				mfRadius == other.mfRadius &&
 				mfRestDistanceRatio == other.mfRestDistanceRatio && mfCollisionDistanceRatio == other.mfCollisionDistanceRatio;
 		}
 
@@ -95,12 +120,17 @@ namespace hpl {
 				mbSurfaceRendering == other.mbSurfaceRendering && mbScreenSpaceReflections == other.mbScreenSpaceReflections &&
 				mbCaustics == other.mbCaustics && mbGGX == other.mbGGX && mfSurfaceRoughness == other.mfSurfaceRoughness &&
 				mfTurbidity == other.mfTurbidity && mvScatteringColor == other.mvScatteringColor &&
-				mfSmoothing == other.mfSmoothing && mfAnisotropyScale == other.mfAnisotropyScale;
+				mfSmoothing == other.mfSmoothing && mfAnisotropyScale == other.mfAnisotropyScale &&
+				mbDiffuseParticles == other.mbDiffuseParticles && mfDiffuseThreshold == other.mfDiffuseThreshold &&
+				mfDiffuseBuoyancy == other.mfDiffuseBuoyancy && mfDiffuseDrag == other.mfDiffuseDrag &&
+				mlDiffuseBallistic == other.mlDiffuseBallistic && mfDiffuseLifetime == other.mfDiffuseLifetime &&
+				mfDiffuseScale == other.mfDiffuseScale && mfDiffuseOpacity == other.mfDiffuseOpacity;
 		}
 
 		void CopyAllocationFrom(const cFlexSettings& other)
 		{
 			mlMaxParticles = other.mlMaxParticles;
+			mlMaxDiffuseParticles = other.mlMaxDiffuseParticles;
 			mfRadius = other.mfRadius;
 			mfRestDistanceRatio = other.mfRestDistanceRatio;
 			mfCollisionDistanceRatio = other.mfCollisionDistanceRatio;
@@ -139,7 +169,15 @@ namespace hpl {
 				std::isfinite(mfTurbidity) && mfTurbidity >= 0 &&
 				IsValidScatteringColor(mvScatteringColor) &&
 				mfSmoothing >= 0 && mfSmoothing <= 1 &&
-				std::isfinite(mfAnisotropyScale) && mfAnisotropyScale >= 0;
+				std::isfinite(mfAnisotropyScale) && mfAnisotropyScale >= 0 &&
+				mlMaxDiffuseParticles >= 1 && mlMaxDiffuseParticles <= DiffuseParticleLimit &&
+				mfDiffuseThreshold >= 0 && mfDiffuseThreshold <= MaxDiffuseThreshold &&
+				mfDiffuseBuoyancy >= 0 && mfDiffuseBuoyancy <= MaxDiffuseBuoyancy &&
+				mfDiffuseDrag >= 0 && mfDiffuseDrag <= MaxDiffuseDrag &&
+				mlDiffuseBallistic >= 0 && mlDiffuseBallistic <= MaxNeighborsPerParticle &&
+				mfDiffuseLifetime >= MinDiffuseLifetime && mfDiffuseLifetime <= MaxDiffuseLifetime &&
+				mfDiffuseScale >= MinDiffuseScale && mfDiffuseScale <= MaxDiffuseScale &&
+				mfDiffuseOpacity >= 0 && mfDiffuseOpacity <= 1;
 		}
 	};
 

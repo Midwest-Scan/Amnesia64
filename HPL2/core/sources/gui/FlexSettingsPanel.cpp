@@ -96,6 +96,7 @@ bool cFlexSettingsPanel::Create()
 	auto* advanced = mpTabs->AddTab(_W("Advanced"));
 	auto* performance = mpTabs->AddTab(_W("Performance"));
 	auto* rendering = mpTabs->AddTab(_W("Rendering"));
+	auto* diffuse = mpTabs->AddTab(_W("Diffuse"));
 
 	auto group = [&](cWidgetTab* tab, float x, const tWString& text)
 	{
@@ -175,7 +176,7 @@ bool cFlexSettingsPanel::Create()
 		_W("Slots reserved for FleX particles (1-") + cString::ToStringW(cFlexSettings::ParticleLimit) + _W(")."));
 	mpCapacityNote = note(budget,47,_W(""));
 	mpCapacityNote->SetVisible(!mEditorApply);
-	note(budget,110,_W("All FleX particles share this limit."));
+	note(budget,110,_W("Spray and foam use a separate limit."));
 	note(budget,132,_W("Higher limits reserve more memory."));
 
 	auto* surface = group(rendering,10,_W("Water surface"));
@@ -208,9 +209,38 @@ bool cFlexSettingsPanel::Create()
 	mpSwatch->SetToolTip(_W("Pick scattering color"));
 	mpSwatch->AddCallback(eGuiMessage_MouseDown,this,kGuiCallback(PickColor));
 
+	auto* spray = group(diffuse,10,_W("Diffuse particles"));
+	mpDiffuse = check(spray,15,_W("Enable spray and foam"),"DiffuseParticles",
+		_W("Generate small particles where the water splashes."));
+	mpDiffuseCapacity = row(spray,46,_W("Particle limit"),"MaxDiffuseParticles",
+		_W("Spray and foam limit (1-") + cString::ToStringW(cFlexSettings::DiffuseParticleLimit) +
+		_W("). Rounded up to a multiple of ") + cString::ToStringW(cFlexSettings::DiffuseCapacityAlignment) + _W("."));
+	mpDiffuseCapacityNote = note(spray,75,_W(""));
+	mpDiffuseCapacityNote->SetVisible(!mEditorApply);
+	mpDiffuseScale = row(spray,111,_W("Radius scale"),"DiffuseScale",
+		_W("Drawn particle radius as a fraction of fluid rest distance (0.01-2)."));
+	mpDiffuseOpacity = row(spray,143,_W("Opacity (0-1)"),"DiffuseOpacity",
+		_W("Higher values make spray and foam more opaque."));
+
+	auto* emission = group(diffuse,276,_W("Emission and motion"));
+	mpDiffuseThreshold = row(emission,15,_W("Spawn threshold"),"DiffuseThreshold",
+		_W("Higher values produce less spray (up to 1000000). Zero stops new spray."));
+	mpDiffuseLifetime = row(emission,47,_W("Max lifetime (s)"),"DiffuseLifetime",
+		_W("Lifetime in simulated seconds (0.01-30). Below one tick, spray expires before it draws."));
+	mpDiffuseBuoyancy = row(emission,79,_W("Buoyancy"),"DiffuseBuoyancy",
+		_W("Strength of the force opposing gravity (0-10)."));
+	mpDiffuseDrag = row(emission,111,_W("Drag"),"DiffuseDrag",
+		_W("How strongly particles follow the surrounding water (0-10)."));
+	mpDiffuseBallistic = row(emission,143,_W("Ballistic cutoff"),"DiffuseBallistic",
+		_W("Particles with fewer fluid neighbors than this fly freely (0-") +
+		cString::ToStringW(cFlexSettings::MaxNeighborsPerParticle) + _W(")."));
+
 	mpTabs->AddCallback(eGuiMessage_SelectionChange,this,kGuiCallback(ControlsChanged));
 	mpAutoParticleFriction->AddCallback(eGuiMessage_CheckChange,this,kGuiCallback(ControlsChanged));
-	for(auto* box : {mpRadius,mpRestRatio,mpCollisionRatio,mpCapacity,mpDynamic})
+	mpDiffuse->AddCallback(eGuiMessage_CheckChange,this,kGuiCallback(ControlsChanged));
+	mpDiffuseCapacity->SetForceCallBackOnEnter(true);
+	mpDiffuseCapacity->AddCallback(eGuiMessage_TextBoxEnter,this,kGuiCallback(CommitDiffuseCapacity));
+	for(auto* box : {mpRadius,mpRestRatio,mpCollisionRatio,mpCapacity,mpDiffuseCapacity,mpDynamic})
 		box->AddCallback(eGuiMessage_TextChange,this,kGuiCallback(PreviewChanged));
 
 	mpStatus = mpSet->CreateWidgetLabel(cVector3f(12,281,0.1f),cVector2f(544,18),_W(""),panel);
@@ -238,6 +268,7 @@ static tWString FormatValue(float value)
 
 void cFlexSettingsPanel::Populate(const cFlexSettings& s)
 {
+	mLoadedSettings = s;
 	mpAdhesion->SetText(FormatValue(s.mfAdhesion));
 	mpCohesion->SetText(FormatValue(s.mfCohesion));
 	mpViscosity->SetText(FormatValue(s.mfViscosity));
@@ -270,12 +301,27 @@ void cFlexSettingsPanel::Populate(const cFlexSettings& s)
 	mpSSR->SetChecked(s.mbScreenSpaceReflections,false);
 	mpCaustics->SetChecked(s.mbCaustics,false);
 	mpGGX->SetChecked(s.mbGGX,false);
+
+	mpDiffuse->SetChecked(s.mbDiffuseParticles,false);
+	mpDiffuseCapacity->SetText(cString::ToStringW(s.mlMaxDiffuseParticles));
+	mpDiffuseScale->SetText(FormatValue(s.mfDiffuseScale));
+	mpDiffuseOpacity->SetText(FormatValue(s.mfDiffuseOpacity));
+	mpDiffuseThreshold->SetText(FormatValue(s.mfDiffuseThreshold));
+	mpDiffuseLifetime->SetText(FormatValue(s.mfDiffuseLifetime));
+	mpDiffuseBuoyancy->SetText(FormatValue(s.mfDiffuseBuoyancy));
+	mpDiffuseDrag->SetText(FormatValue(s.mfDiffuseDrag));
+	mpDiffuseBallistic->SetText(cString::ToStringW(s.mlDiffuseBallistic));
 	RefreshControls();
 }
 
 void cFlexSettingsPanel::RefreshControls()
 {
 	mpParticleFriction->SetEnabled(!mpAutoParticleFriction->IsChecked());
+
+	const bool diffuse = mpDiffuse->IsChecked();
+	for(auto* child : mpDiffuse->GetParent()->GetChildren())
+		if(child != mpDiffuse) child->SetEnabled(diffuse);
+	mpDiffuseThreshold->GetParent()->SetEnabled(diffuse);
 
 	// Limit keyboard navigation to editable fields on the current tab.
 	mpSet->ClearTabOrder();
@@ -327,6 +373,8 @@ void cFlexSettingsPanel::RefreshPreview()
 	const bool collision = FlexConfig::ParseFloat(cString::To8Char(mpCollisionRatio->GetText()),
 		s.mfCollisionDistanceRatio,1,cFlexSettings::MinCollisionDistanceRatio) && rest;
 	FlexConfig::ParseCount(cString::To8Char(mpCapacity->GetText()),s.mlMaxParticles,cFlexSettings::ParticleLimit);
+	if(FlexConfig::ParseCount(cString::To8Char(mpDiffuseCapacity->GetText()),s.mlMaxDiffuseParticles,cFlexSettings::DiffuseParticleLimit))
+		s.mlMaxDiffuseParticles = cFlexSettings::RoundDiffuseCapacity(s.mlMaxDiffuseParticles);
 
 	// A saved change can still be pending when the panel is reopened.
 	const auto& saved = mpEngine->GetPhysics()->GetFlexSettings(world);
@@ -334,6 +382,8 @@ void cFlexSettingsPanel::RefreshPreview()
 		(!world->GetFlexSettings().HasSameAllocation(s) || !world->GetFlexSettings().HasSameAllocation(saved)));
 	mpCapacityNote->SetText(world ? _W("Current map limit   ") +
 		cString::ToStringW(world->GetFlexSettings().mlMaxParticles) : _W("No map loaded."));
+	mpDiffuseCapacityNote->SetText(world ? _W("Current map limit   ") +
+		cString::ToStringW(world->GetFlexSettings().mlMaxDiffuseParticles) : _W("No map loaded."));
 	mpRestNote->SetText(_W("Fluid rest distance   ") +
 		(rest ? FormatPreview(s.GetSpacing()) + _W(" m") : _W("-")));
 	mpCollisionNote->SetText(_W("Collision distance   ") +
@@ -353,6 +403,19 @@ bool cFlexSettingsPanel::PreviewChanged(iWidget*, const cGuiMessageData&)
 }
 kGuiCallbackDeclaredFuncEnd(cFlexSettingsPanel,PreviewChanged);
 
+bool cFlexSettingsPanel::CommitDiffuseCapacity(iWidget*, const cGuiMessageData&)
+{
+	// TextBoxEnter fires on Enter and focus loss. Don't rewrite partial input while typing.
+	int limit;
+	if(FlexConfig::ParseCount(cString::To8Char(mpDiffuseCapacity->GetText()),limit,cFlexSettings::DiffuseParticleLimit))
+	{
+		mpDiffuseCapacity->SetText(cString::ToStringW(cFlexSettings::RoundDiffuseCapacity(limit)));
+		if(mpDiffuseCapacity->HasFocus()) mpDiffuseCapacity->SetSelectedText();
+	}
+	return true;
+}
+kGuiCallbackDeclaredFuncEnd(cFlexSettingsPanel,CommitDiffuseCapacity);
+
 void cFlexSettingsPanel::ShowStatus(const tWString& text, bool error)
 {
 	mpStatus->SetDefaultFontColor(error ? cColor(0.65f,0.05f,0.05f) : cColor(0,1));
@@ -361,6 +424,7 @@ void cFlexSettingsPanel::ShowStatus(const tWString& text, bool error)
 
 bool cFlexSettingsPanel::Read(cFlexSettings& s)
 {
+	bool restoreInvalid = false;
 	auto invalid = [this](cWidgetTextBox* box, const tWString& message)
 	{
 		for(auto* parent = box->GetParent(); parent; parent = parent->GetParent())
@@ -378,15 +442,26 @@ bool cFlexSettingsPanel::Read(cFlexSettings& s)
 		float maximum = (std::numeric_limits<float>::max)(), float minimum = 0)
 	{
 		if(FlexConfig::ParseFloat(cString::To8Char(box->GetText()),value,maximum,minimum)) return true;
+		if(restoreInvalid)
+		{
+			box->SetText(FormatValue(value));
+			return true;
+		}
 		if(maximum == (std::numeric_limits<float>::max)())
 			return invalid(box,label + _W(" must be a nonnegative number."));
 		return invalid(box,label + _W(" must be between ") + FormatValue(minimum) +
 			_W(" and ") + FormatValue(maximum) + _W("."));
 	};
-	auto count = [&](cWidgetTextBox* box, int& value, const tWString& label, int maximum)
+	auto count = [&](cWidgetTextBox* box, int& value, const tWString& label, int maximum, int minimum = 1)
 	{
-		if(FlexConfig::ParseCount(cString::To8Char(box->GetText()),value,maximum)) return true;
-		return invalid(box,label + _W(" must be a whole number from 1 to ") + cString::ToStringW(maximum) + _W("."));
+		if(FlexConfig::ParseCount(cString::To8Char(box->GetText()),value,maximum,minimum)) return true;
+		if(restoreInvalid)
+		{
+			box->SetText(cString::ToStringW(value));
+			return true;
+		}
+		return invalid(box,label + _W(" must be a whole number from ") + cString::ToStringW(minimum) +
+			_W(" to ") + cString::ToStringW(maximum) + _W("."));
 	};
 
 	if(!number(mpAdhesion,s.mfAdhesion,_W("Adhesion"),cFlexSettings::MaxAdhesion) ||
@@ -422,12 +497,28 @@ bool cFlexSettingsPanel::Read(cFlexSettings& s)
 	s.mbScreenSpaceReflections = mpSSR->IsChecked();
 	s.mbCaustics = mpCaustics->IsChecked();
 	s.mbGGX = mpGGX->IsChecked();
+
+	s.mbDiffuseParticles = mpDiffuse->IsChecked();
+	// An unfinished edit must not block Apply once the user disables spray.
+	// Failed parses leave the last loaded or applied value intact.
+	restoreInvalid = !s.mbDiffuseParticles;
+	if(!count(mpDiffuseCapacity,s.mlMaxDiffuseParticles,_W("Diffuse particle limit"),cFlexSettings::DiffuseParticleLimit) ||
+	   !number(mpDiffuseScale,s.mfDiffuseScale,_W("Diffuse radius ratio"),cFlexSettings::MaxDiffuseScale,cFlexSettings::MinDiffuseScale) ||
+	   !number(mpDiffuseOpacity,s.mfDiffuseOpacity,_W("Opacity"),1) ||
+	   !number(mpDiffuseThreshold,s.mfDiffuseThreshold,_W("Spawn threshold"),cFlexSettings::MaxDiffuseThreshold) ||
+	   !number(mpDiffuseLifetime,s.mfDiffuseLifetime,_W("Max lifetime"),cFlexSettings::MaxDiffuseLifetime,cFlexSettings::MinDiffuseLifetime) ||
+	   !number(mpDiffuseBuoyancy,s.mfDiffuseBuoyancy,_W("Buoyancy"),cFlexSettings::MaxDiffuseBuoyancy) ||
+	   !number(mpDiffuseDrag,s.mfDiffuseDrag,_W("Drag"),cFlexSettings::MaxDiffuseDrag) ||
+	   !count(mpDiffuseBallistic,s.mlDiffuseBallistic,_W("Ballistic cutoff"),cFlexSettings::MaxNeighborsPerParticle,0))
+		return false;
+	s.mlMaxDiffuseParticles = cFlexSettings::RoundDiffuseCapacity(s.mlMaxDiffuseParticles);
+	mpDiffuseCapacity->SetText(cString::ToStringW(s.mlMaxDiffuseParticles));
 	return true;
 }
 
 bool cFlexSettingsPanel::Apply(iWidget*, const cGuiMessageData&)
 {
-	cFlexSettings settings;
+	cFlexSettings settings = mLoadedSettings;
 	if(!Read(settings)) return true;
 
 	cPhysics* physics = mpEngine->GetPhysics();
@@ -451,6 +542,7 @@ bool cFlexSettingsPanel::Apply(iWidget*, const cGuiMessageData&)
 		physics->SetFlexSettings(settings);
 		ShowStatus(_W("FleX settings saved to main_settings.cfg."));
 	}
+	mLoadedSettings = settings;
 	RefreshPreview();
 	return true;
 }

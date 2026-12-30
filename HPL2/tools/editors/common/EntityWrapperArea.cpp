@@ -335,10 +335,12 @@ void cEntityWrapperArea::GetViewportInfo(tWStringVec& avLines)
 	const cFlexSettings& settings = GetEditorWorld()->GetEditor()->GetEngine()->GetPhysics()->GetFlexSettings();
 	const cFlexGrid grid(area, settings.GetSpacing());
 	if(area.mBehavior==eFlexFlowBehavior_Geometry)
-		avLines.push_back(_W("Particles: ") + std::to_wstring(grid.GetCount()));
+		avLines.push_back(_W("Particles: ") + std::to_wstring(grid.GetCount()) + _W(" / ") + std::to_wstring(settings.mlMaxParticles));
 	else
+	{
 		avLines.push_back(_W("Flow rate: ") + cString::ToStringW(float(grid.GetRate(area.mfInitialVelocity)), 2, true) + _W(" particles/s"));
-	avLines.push_back(_W("Solver capacity: ") + std::to_wstring(settings.mlMaxParticles));
+		avLines.push_back(_W("Solver capacity: ") + std::to_wstring(settings.mlMaxParticles));
+	}
 }
 
 //------------------------------------------------------------------------------

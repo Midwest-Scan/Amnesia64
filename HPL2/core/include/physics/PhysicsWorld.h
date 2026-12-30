@@ -57,11 +57,26 @@ namespace hpl {
 	class cWorld;
 	class cBoundingVolume;
 
+	// Primary slots include rigid samples. Diffuse slots are a separate pool.
+	struct cFlexParticleStats
+	{
+		int mlParticles, mlMaxParticles;
+		int mlDiffuseParticles, mlMaxDiffuseParticles;
+	};
+
 	// World-space render position and three orthogonal semi-axes in metres.
 	struct cFlexSurfaceParticle
 	{
 		cVector3f mvPosition;
 		cVector3f mvAxes[3];
+	};
+
+	// Passive spray and foam. World-space metres, metres per second and
+	// remaining lifetime normalized to [0, 1]. Separate from the fluid slots.
+	struct cFlexDiffuseParticle
+	{
+		cVector3f mvPosition, mvVelocity;
+		float mfLife;
 	};
 
 	// World-space center of mass and orientation. Mesh pivots and instance
@@ -125,7 +140,7 @@ namespace hpl {
 		// Newton bodies drive FleX colliders one way. Fluid and FleX rigid
 		// bodies share a solver, but clearing fluid preserves map instances.
 		// Allocation and sampling distances are fixed once the solver or mesh cache exists.
-		bool SetFlexSettings(const cFlexSettings& aSettings);
+		bool SetFlexSettings(cFlexSettings aSettings);
 		const cFlexSettings& GetFlexSettings() const { return mFlexSettings; }
 		bool HasMapFlexSettings() const { return !msFlexMapKey.empty(); }
 		cVector3f GetFlexGravity() const { return cVector3f(0, mFlexSettings.mfGravity, 0); }
@@ -144,8 +159,10 @@ namespace hpl {
 		bool SetFlexArea(int alID, const cFlexArea& aArea);
 		void RemoveFlexArea(int alID);
 		void ClearFlexParticles();
+		cFlexParticleStats GetFlexParticleStats() const;
 		const std::vector<cVector3f>& GetFlexParticles() const;
 		const std::vector<cFlexSurfaceParticle>& GetFlexSurfaceParticles() const;
+		const std::vector<cFlexDiffuseParticle>& GetFlexDiffuseParticles() const;
 		cMeshEntity* CreateFlexRigid(const tString& asName, cMesh* apMesh, const cMatrixf& aTransform,
 			const cVector3f& avScale, float afMass, float afStiffness, float afExpansion, tString& asError,
 			bool abGrabbable = false);

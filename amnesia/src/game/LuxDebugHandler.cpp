@@ -113,6 +113,7 @@ void cLuxDebugHandler::LoadUserConfig()
 	//////////////////////
 	//Load from config
 	mbShowFPS = gpBase->mpUserConfig->GetBool("Debug", "ShowFPS", true);
+	mbShowFlexInfo = gpBase->mpUserConfig->GetBool("Debug", "ShowFlexInfo", false);
 	mbShowSoundPlaying = gpBase->mpUserConfig->GetBool("Debug", "ShowSoundPlaying", true);
 	mbShowPlayerInfo = gpBase->mpUserConfig->GetBool("Debug", "ShowPlayerInfo", true);
 	mbShowEntityInfo = gpBase->mpUserConfig->GetBool("Debug", "ShowEntityInfo", true);
@@ -132,6 +133,7 @@ void cLuxDebugHandler::LoadUserConfig()
 	{
 		#ifndef SKIP_PTEST_TESTS
 			mbShowFPS = false;
+			mbShowFlexInfo = false;
 			mbShowSoundPlaying = false;
 			mbShowPlayerInfo = false;
 			mbShowEntityInfo = false;
@@ -155,6 +157,7 @@ void cLuxDebugHandler::LoadUserConfig()
 void cLuxDebugHandler::SaveUserConfig()
 {
 	 gpBase->mpUserConfig->SetBool("Debug", "ShowFPS", mbShowFPS);
+	 gpBase->mpUserConfig->SetBool("Debug", "ShowFlexInfo", mbShowFlexInfo);
 	 gpBase->mpUserConfig->SetBool("Debug", "ShowSoundPlaying", mbShowSoundPlaying);
 	 gpBase->mpUserConfig->SetBool("Debug", "ShowPlayerInfo", mbShowPlayerInfo);
 	 gpBase->mpUserConfig->SetBool("Debug", "ShowEntityInfo", mbShowEntityInfo);
@@ -391,6 +394,26 @@ void cLuxDebugHandler::OnDraw(float afFrameTime)
 		gpBase->mpGameDebugSet->DrawFont(gpBase->mpDefaultFont, cVector3f(5,fY,10),14,cColor(1,1),
 			_W("FrameTime: %.1fms FPS: %.1f\n"),gpBase->mpEngine->GetAvgFrameTimeInMS(), gpBase->mpEngine->GetFPS());
 		fY+=13.0f;
+	}
+
+	////////////////////
+	// Reserve the rows now. The water pass reads the GPU count later in the frame.
+	mfFlexInfoY = -1;
+	if(mbShowFlexInfo)
+	{
+		cLuxMap* map = gpBase->mpMapHandler->GetCurrentMap();
+		iPhysicsWorld* world = map ? map->GetPhysicsWorld() : NULL;
+		if(world)
+		{
+			mfFlexInfoY = fY;
+			fY += world->GetFlexSettings().mbDiffuseParticles ? 30 : 15;
+		}
+	}
+	if(gpBase->mpInputHandler->GetFlexGunActive())
+	{
+		gpBase->mpGameDebugSet->DrawFont(gpBase->mpDefaultFont, cVector3f(5,fY,10),14,cColor(1,1),
+			_W("Inflow velocity: %d m/s"),gpBase->mpInputHandler->GetFlexGunSpeed());
+		fY += 15;
 	}
 
 	////////////////////
@@ -635,8 +658,20 @@ void cLuxDebugHandler::OnDraw(float afFrameTime)
 
 //-----------------------------------------------------------------------
 
-void cLuxDebugHandler::RenderSolid(cRendererCallbackFunctions* apFunctions)
+void cLuxDebugHandler::RenderSolid(cRendererCallbackFunctions* apFunctions, iPhysicsWorld* apWorld)
 {
+	// Use the same readback as the main water pass, before the screen GUI is rendered.
+	if(mfFlexInfoY >= 0 && apWorld && !apFunctions->GetSettings()->mbIsReflection)
+	{
+		const auto stats = apWorld->GetFlexParticleStats();
+		gpBase->mpGameDebugSet->DrawFont(gpBase->mpDefaultFont, cVector3f(5,mfFlexInfoY,10), 14, cColor(1,1),
+			_W("Particles: %d / %d"), stats.mlParticles, stats.mlMaxParticles);
+		if(apWorld->GetFlexSettings().mbDiffuseParticles)
+			gpBase->mpGameDebugSet->DrawFont(gpBase->mpDefaultFont, cVector3f(5,mfFlexInfoY+15,10), 14, cColor(1,1),
+				_W("Diffuse: %d / %d"), stats.mlDiffuseParticles, stats.mlMaxDiffuseParticles);
+		mfFlexInfoY = -1;
+	}
+
 	if(mbInspectionMode && mpInspectMeshEntity)
 	{
 		apFunctions->SetBlendMode(eMaterialBlendMode_None);
@@ -648,9 +683,9 @@ void cLuxDebugHandler::RenderSolid(cRendererCallbackFunctions* apFunctions)
 		apFunctions->SetMatrix(NULL);
 	}
 
-	if(mbDrawPhysics)
+	if(mbDrawPhysics && apWorld)
 	{
-		gpBase->mpMapHandler->GetCurrentMap()->GetPhysicsWorld()->RenderDebugGeometry(apFunctions->GetLowLevelGfx(), cColor(0.5f));
+		apWorld->RenderDebugGeometry(apFunctions->GetLowLevelGfx(), cColor(0.5f));
 	}
 }
 
@@ -977,10 +1012,16 @@ void cLuxDebugHandler::CreateGuiWindow()
 		vGroupPos = cVector3f(5,10,0.1f);
 		pGroup = mpGuiSet->CreateWidgetGroup(vPos,100,_W("Debug texts"),mpDebugWindow);
 
-		//Show FPS
-		pCheckBox = mpGuiSet->CreateWidgetCheckBox(vGroupPos,vSize,_W("Show FPS"),pGroup);
+		// Keep both counters on one row within the existing toolbar height.
+		pCheckBox = mpGuiSet->CreateWidgetCheckBox(vGroupPos,cVector2f(94,vSize.y),_W("Show FPS"),pGroup);
 		pCheckBox->SetChecked(mbShowFPS);
 		pCheckBox->SetUserValue(0);
+		pCheckBox->AddCallback(eGuiMessage_CheckChange,this, kGuiCallback(ChangeDebugText));
+
+		pCheckBox = mpGuiSet->CreateWidgetCheckBox(vGroupPos+cVector3f(98,0,0),cVector2f(vSize.x-98,vSize.y),
+			_W("Show FleX info"),pGroup,"ShowFlexInfo");
+		pCheckBox->SetChecked(mbShowFlexInfo);
+		pCheckBox->SetUserValue(18);
 		pCheckBox->AddCallback(eGuiMessage_CheckChange,this, kGuiCallback(ChangeDebugText));
 		vGroupPos.y += 22;
 
@@ -1579,6 +1620,7 @@ bool cLuxDebugHandler::ChangeDebugText(iWidget* apWidget, const cGuiMessageData&
 	else if(lNum == 14)  gpBase->mpPlayer->SetFreeCamSpeed( cMath::Max((float)aData.mlVal/ 100.0f, 0.001f) );
 
 	else if(lNum == 17)  SetFastForward(bActive);
+	else if(lNum == 18)  mbShowFlexInfo = bActive;
 	
 
 	return true;

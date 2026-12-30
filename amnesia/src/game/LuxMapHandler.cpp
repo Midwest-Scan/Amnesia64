@@ -132,9 +132,9 @@ cLuxFlexRenderer* cLuxDebugRenderCallback::GetFlexRenderer()
 void cLuxDebugRenderCallback::OnPostSolidDraw(cRendererCallbackFunctions* apFunctions)
 {
 	cLuxMap* pMap = gpBase->mpMapHandler->GetCurrentMap();
-	if(pMap && pMap->GetPhysicsWorld())
+	iPhysicsWorld* pWorld = pMap ? pMap->GetPhysicsWorld() : NULL;
+	if(pWorld)
 	{
-		iPhysicsWorld* pWorld = pMap->GetPhysicsWorld();
 		if(!apFunctions->GetSettings()->mbIsReflection && !pWorld->GetFlexParticles().empty())
 			GetFlexRenderer()->Draw(apFunctions, pWorld);
 
@@ -147,7 +147,7 @@ void cLuxDebugRenderCallback::OnPostSolidDraw(cRendererCallbackFunctions* apFunc
 		apFunctions->SetDepthWrite(false);
 	}
 
-	gpBase->mpDebugHandler->RenderSolid(apFunctions);
+	gpBase->mpDebugHandler->RenderSolid(apFunctions, pWorld);
 	gpBase->mpMapHandler->RenderSolid(apFunctions);
 	gpBase->mpPlayer->RenderSolid(apFunctions);
 	gpBase->mpEffectRenderer->RenderSolid(apFunctions);
@@ -504,7 +504,9 @@ void cLuxMapHandler::PrepareFlexRenderer()
 	if(!world || !world->HasFlexSolver()) return;
 
 	const cFlexSettings& settings = world->GetFlexSettings();
-	mRenderCallback.GetFlexRenderer()->ReserveParticles(settings.mlMaxParticles, settings.mbSurfaceRendering);
+	auto* renderer = mRenderCallback.GetFlexRenderer();
+	renderer->ReserveParticles(settings.mlMaxParticles, settings.mbSurfaceRendering);
+	if(settings.mbDiffuseParticles) renderer->ReserveDiffuse(settings.mlMaxDiffuseParticles);
 }
 
 //-----------------------------------------------------------------------

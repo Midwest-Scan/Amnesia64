@@ -26,9 +26,9 @@ namespace hpl { namespace FlexConfig
 		return true;
 	}
 
-	bool ParseCount(const tString& text, int& value, int maximum)
+	bool ParseCount(const tString& text, int& value, int maximum, int minimum)
 	{
-		return ParseNumber(text, value, 1, maximum);
+		return ParseNumber(text, value, minimum, maximum);
 	}
 
 	bool ParseFloat(const tString& text, float& value, float maximum, float minimum)
@@ -89,9 +89,9 @@ namespace hpl { namespace FlexConfig
 		{
 			return [=](const tString& text, float& value) { return ParseFloat(text, value, maximum, minimum); };
 		};
-		const auto count = [](int maximum)
+		const auto count = [](int maximum, int minimum = 1)
 		{
-			return [=](const tString& text, int& value) { return ParseCount(text, value, maximum); };
+			return [=](const tString& text, int& value) { return ParseCount(text, value, maximum, minimum); };
 		};
 
 		const auto nonnegative = bounded((std::numeric_limits<float>::max)());
@@ -146,6 +146,18 @@ namespace hpl { namespace FlexConfig
 		read("AnisotropyScale", settings.mfAnisotropyScale, nonnegative);
 		read("ScatteringColor", settings.mvScatteringColor, ParseColor);
 
+		// Diffuse
+		read("DiffuseParticles", settings.mbDiffuseParticles, ParseBool);
+		read("MaxDiffuseParticles", settings.mlMaxDiffuseParticles, count(cFlexSettings::DiffuseParticleLimit));
+		settings.mlMaxDiffuseParticles = cFlexSettings::RoundDiffuseCapacity(settings.mlMaxDiffuseParticles);
+		read("DiffuseScale", settings.mfDiffuseScale, bounded(cFlexSettings::MaxDiffuseScale, cFlexSettings::MinDiffuseScale));
+		read("DiffuseOpacity", settings.mfDiffuseOpacity, unit);
+		read("DiffuseThreshold", settings.mfDiffuseThreshold, bounded(cFlexSettings::MaxDiffuseThreshold));
+		read("DiffuseLifetime", settings.mfDiffuseLifetime, bounded(cFlexSettings::MaxDiffuseLifetime, cFlexSettings::MinDiffuseLifetime));
+		read("DiffuseBuoyancy", settings.mfDiffuseBuoyancy, bounded(cFlexSettings::MaxDiffuseBuoyancy));
+		read("DiffuseDrag", settings.mfDiffuseDrag, bounded(cFlexSettings::MaxDiffuseDrag));
+		read("DiffuseBallistic", settings.mlDiffuseBallistic, count(cFlexSettings::MaxNeighborsPerParticle, 0));
+
 		return found;
 	}
 
@@ -188,6 +200,17 @@ namespace hpl { namespace FlexConfig
 		write("AnisotropyScale", FormatFloat(settings.mfAnisotropyScale));
 		write("ScatteringColor",
 			FormatFloat(color.x) + " " + FormatFloat(color.y) + " " + FormatFloat(color.z));
+
+		// Diffuse
+		write("DiffuseParticles", settings.mbDiffuseParticles ? "true" : "false");
+		write("MaxDiffuseParticles", cString::ToString(cFlexSettings::RoundDiffuseCapacity(settings.mlMaxDiffuseParticles)));
+		write("DiffuseScale", FormatFloat(settings.mfDiffuseScale));
+		write("DiffuseOpacity", FormatFloat(settings.mfDiffuseOpacity));
+		write("DiffuseThreshold", FormatFloat(settings.mfDiffuseThreshold));
+		write("DiffuseLifetime", FormatFloat(settings.mfDiffuseLifetime));
+		write("DiffuseBuoyancy", FormatFloat(settings.mfDiffuseBuoyancy));
+		write("DiffuseDrag", FormatFloat(settings.mfDiffuseDrag));
+		write("DiffuseBallistic", cString::ToString(settings.mlDiffuseBallistic));
 	}
 
 	bool LoadMap(cXmlElement* mapData, cFlexSettings& settings)

@@ -39,6 +39,8 @@ private:
 	kGuiCallbackDeclarationEnd(ControlsChanged);
 	bool PreviewChanged(iWidget*, const cGuiMessageData&);
 	kGuiCallbackDeclarationEnd(PreviewChanged);
+	bool CommitDiffuseCapacity(iWidget*, const cGuiMessageData&);
+	kGuiCallbackDeclarationEnd(CommitDiffuseCapacity);
 	bool Apply(iWidget*, const cGuiMessageData&);
 	kGuiCallbackDeclarationEnd(Apply);
 	bool Defaults(iWidget*, const cGuiMessageData&);
@@ -59,6 +61,7 @@ private:
 	cConfigFile* mpConfig = NULL;
 	iPhysicsWorld* mpWorld = NULL;
 	tEditorApply mEditorApply;
+	cFlexSettings mLoadedSettings;
 	bool mbClose = false;
 
 	cWidgetTabFrame* mpTabs;
@@ -69,9 +72,11 @@ private:
 	cWidgetTextBox *mpRestRatio, *mpCollisionRatio;
 	cWidgetTextBox *mpIterations, *mpSubsteps, *mpCapacity;
 	cWidgetTextBox *mpSmoothing, *mpAnisotropy, *mpRoughness, *mpTurbidity;
+	cWidgetTextBox *mpDiffuseCapacity, *mpDiffuseScale, *mpDiffuseOpacity, *mpDiffuseThreshold;
+	cWidgetTextBox *mpDiffuseLifetime, *mpDiffuseBuoyancy, *mpDiffuseDrag, *mpDiffuseBallistic;
 	cWidgetCheckBox *mpAutoParticleFriction, *mpPlayerCollision;
-	cWidgetCheckBox *mpSurface, *mpSSR, *mpCaustics, *mpGGX;
-	cWidgetLabel *mpStatus, *mpReloadNote, *mpCapacityNote, *mpRestNote, *mpCollisionNote;
+	cWidgetCheckBox *mpSurface, *mpSSR, *mpCaustics, *mpGGX, *mpDiffuse;
+	cWidgetLabel *mpStatus, *mpReloadNote, *mpCapacityNote, *mpDiffuseCapacityNote, *mpRestNote, *mpCollisionNote;
 	tWString msManualParticleFriction;
 	cWidgetFrame* mpSwatch;
 	cGuiPopUpColorPicker* mpPicker = NULL;

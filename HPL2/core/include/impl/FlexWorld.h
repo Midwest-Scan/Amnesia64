@@ -9,8 +9,10 @@
 namespace hpl {
 
 	struct cFlexSettings;
+	struct cFlexParticleStats;
 	struct cFlexRigidMotion;
 	struct cFlexSurfaceParticle;
+	struct cFlexDiffuseParticle;
 	class iCharacterBody;
 	class iPhysicsBody;
 	class iPhysicsWorld;
@@ -40,6 +42,7 @@ namespace hpl {
 		virtual bool MoveFluidGrab(const cVector3f& avTarget) = 0;
 		virtual void ReleaseFluidGrab(const cVector3f& avVelocity) = 0;
 		virtual void ClearFluid() = 0;
+		virtual void ClearDiffuse() = 0;
 		// Samples include asset scale. Transform is the mesh pivot's world pose.
 		virtual int AddRigid(const std::vector<cVector3f>& avLocalParticles, const cMatrixf& aTransform,
 							 float afMass, float afStiffness) = 0;
@@ -53,7 +56,9 @@ namespace hpl {
 		virtual bool HasRigids() const = 0;
 		virtual bool Update(iPhysicsWorld& aWorld, float afTimeStep, cFlexFlows* apFlows = nullptr) = 0;
 		virtual void ForgetBody(iPhysicsBody* apBody) = 0;
+		virtual cFlexParticleStats GetParticleStats() = 0;
 		virtual const std::vector<cVector3f>& GetParticles() = 0;
 		virtual const std::vector<cFlexSurfaceParticle>& GetSurfaceParticles() = 0;
+		virtual const std::vector<cFlexDiffuseParticle>& GetDiffuseParticles() = 0;
 	};
 }

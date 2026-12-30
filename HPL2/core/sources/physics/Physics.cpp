@@ -136,9 +136,10 @@ namespace hpl {
 		world->SetFlexSettings(live);
 	}
 
-	void cPhysics::SetFlexSettings(const cFlexSettings& aSettings, iPhysicsWorld* apWorld)
+	void cPhysics::SetFlexSettings(cFlexSettings aSettings, iPhysicsWorld* apWorld)
 	{
 		if(!aSettings.IsValid()) return;
+		aSettings.mlMaxDiffuseParticles = cFlexSettings::RoundDiffuseCapacity(aSettings.mlMaxDiffuseParticles);
 
 		if(apWorld && apWorld->HasMapFlexSettings())
 		{

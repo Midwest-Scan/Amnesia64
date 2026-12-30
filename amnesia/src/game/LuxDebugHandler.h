@@ -59,7 +59,7 @@ public:
 	bool GetDebugWindowActive(){ return mbWindowActive;}
 		
 	void OnDraw(float afFrameTime);
-	void RenderSolid(cRendererCallbackFunctions* apFunctions);
+	void RenderSolid(cRendererCallbackFunctions* apFunctions, iPhysicsWorld* apWorld);
 
 	void AddErrorOrWarningMessage(const tWString& asText);
 	void AddMessage(const tWString& asText, bool abCheckForDuplicates);
@@ -164,6 +164,7 @@ private:
 	tWidgetList mlstScriptOutputWidgets;
 
 	bool mbShowFPS;
+	bool mbShowFlexInfo;
 	bool mbShowSoundPlaying;
 	bool mbShowPlayerInfo;
 	bool mbShowEntityInfo;
@@ -181,6 +182,7 @@ private:
 
 	bool mbFastForward;
 	bool mbShowErrorMessages;
+	float mfFlexInfoY = -1;
 
 	cSubMeshEntity *mpInspectMeshEntity;
 

@@ -92,6 +92,9 @@ public:
 	void ChangeState(eLuxInputState aState);
 	eLuxInputState GetState(){ return mState; }
 
+	bool GetFlexGunActive() const { return mbFlexGun; }
+	int GetFlexGunSpeed() const { return mlFlexGunSpeed; }
+
 	bool GetInvertMouse(){ return mbInvertMouse;}
 	void SetInvertMouse(bool abX) { mbInvertMouse = abX; }
 
@@ -135,7 +138,6 @@ private:
 	void UpdateGameInput();
 	void UpdateGamePlayerInput(bool abRightPressed);
 	bool CanFireFlexGun() const;
-	void ShowFlexGunSpeed();
 	void UpdateGameMessageInput();
 	void UpdateGameEffectInput();
 	

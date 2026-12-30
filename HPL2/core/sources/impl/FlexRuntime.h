@@ -5,6 +5,8 @@
 #include "system/LowLevelSystem.h"
 #include <NvFlex.h>
 #include <windows.h>
+#include <atomic>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -18,6 +20,14 @@ namespace flex {
 	{
 		HMODULE mModule = nullptr;
 
+		// The SDK callback has no user pointer. A failed CUDA context survives
+		// destruction of the last world, so keep this flag across map reloads.
+		static std::atomic<bool>& CudaFailed()
+		{
+			static std::atomic<bool> failed(false);
+			return failed;
+		}
+
 		template<class T> T Resolve(const char* asName)
 		{
 			return reinterpret_cast<T>(GetProcAddress(mModule, asName));
@@ -25,12 +35,23 @@ namespace flex {
 
 		static void Report(NvFlexErrorSeverity aLevel, const char* asMessage, const char* asFile, int alLine)
 		{
+			// FleX 1.2 reports asynchronous CUDA failures through this callback,
+			// even when the triggering API call returns a non-null pointer.
+			if(asMessage && (std::strstr(asMessage, "Cuda error: 77 ") ||
+							 std::strstr(asMessage, "Cuda error: 46 ")))
+			{
+				if(!CudaFailed().exchange(true))
+					Warning("FleX: %s (%s:%d). CUDA simulation disabled until restart.\n",
+						asMessage, asFile ? asFile : "", alLine);
+				return;
+			}
 			if(aLevel == eNvFlexLogError || aLevel == eNvFlexLogWarning)
 				Warning("FleX: %s (%s:%d)\n", asMessage, asFile ? asFile : "", alLine);
 		}
 
 	public:
 		NvFlexLibrary* mpLibrary = nullptr;
+		static bool Failed() { return CudaFailed().load(); }
 
 #define HPL_FLEX_FUNCTIONS(X) \
 		X(Init) X(Shutdown) X(GetDeviceName) X(SetSolverDescDefaults) X(CreateSolver) X(DestroySolver) \
@@ -43,6 +64,8 @@ namespace flex {
 		HPL_FLEX_FUNCTIONS(HPL_FLEX_DECLARE)
 		HPL_FLEX_DECLARE(GetSmoothParticles)
 		HPL_FLEX_DECLARE(GetAnisotropy)
+		HPL_FLEX_DECLARE(GetDiffuseParticles)
+		HPL_FLEX_DECLARE(SetDiffuseParticles)
 #undef HPL_FLEX_DECLARE
 
 		~cRuntime()
@@ -88,11 +111,15 @@ namespace flex {
 			// Keep the solver usable if an older runtime lacks a rendering output.
 			GetSmoothParticles = Resolve<decltype(GetSmoothParticles)>("NvFlexGetSmoothParticles");
 			GetAnisotropy = Resolve<decltype(GetAnisotropy)>("NvFlexGetAnisotropy");
+			GetDiffuseParticles = Resolve<decltype(GetDiffuseParticles)>("NvFlexGetDiffuseParticles");
+			SetDiffuseParticles = Resolve<decltype(SetDiffuseParticles)>("NvFlexSetDiffuseParticles");
+			if(!GetDiffuseParticles || !SetDiffuseParticles)
+				Warning("FleX %s runtime lacks diffuse particle support. Spray and foam are disabled.\n", backend);
 			// Leave the Direct3D device and context null so FleX owns them.
 			NvFlexInitDesc desc = {};
 			desc.computeType = d3d11 ? eNvFlexD3D11 : eNvFlexCUDA;
 			mpLibrary = Init(NV_FLEX_VERSION, Report, &desc);
-			if(!mpLibrary)
+			if(!mpLibrary || Failed())
 			{
 				Warning("FleX could not initialize %s.\n", backend);
 				return false;
@@ -105,6 +132,7 @@ namespace flex {
 		// Share the context, but give each world its own solver and buffers.
 		static std::shared_ptr<cRuntime> Acquire()
 		{
+			if(Failed()) return nullptr;
 			static std::weak_ptr<cRuntime> current;
 			if(auto existing = current.lock()) return existing;
 			auto runtime = std::make_shared<cRuntime>();
@@ -126,12 +154,13 @@ namespace flex {
 
 		bool Reserve(cRuntime& api, int count)
 		{
+			if(cRuntime::Failed()) return false;
 			if(count <= mlCapacity) return true;
 			if(mpBuffer) api.FreeBuffer(mpBuffer);
 			mpApi = &api;
 			mpBuffer = api.AllocBuffer(api.mpLibrary, count, sizeof(T), Type);
 			mlCapacity = mpBuffer ? count : 0;
-			return mpBuffer != nullptr;
+			return mpBuffer && !cRuntime::Failed();
 		}
 
 		bool Write(cRuntime& api, const std::vector<T>& data)
@@ -144,7 +173,14 @@ namespace flex {
 			return true;
 		}
 
-		T* Map() { return static_cast<T*>(mpApi->Map(mpBuffer, eNvFlexMapWait)); }
+		T* Map()
+		{
+			if(cRuntime::Failed()) return nullptr;
+			auto* data = static_cast<T*>(mpApi->Map(mpBuffer, eNvFlexMapWait));
+			if(!cRuntime::Failed()) return data;
+			if(data) mpApi->Unmap(mpBuffer);
+			return nullptr;
+		}
 		void Unmap() { mpApi->Unmap(mpBuffer); }
 		NvFlexBuffer* Get() const { return mpBuffer; }
 	private:

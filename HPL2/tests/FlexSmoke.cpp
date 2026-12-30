@@ -152,6 +152,15 @@ namespace
 		authored.mfSmoothing = 0.75f;
 		authored.mfAnisotropyScale = 2;
 		authored.mvScatteringColor = cVector3f(0, 0.7654321f, 1);
+		authored.mbDiffuseParticles = !authored.mbDiffuseParticles;
+		authored.mlMaxDiffuseParticles = 4096;
+		authored.mfDiffuseScale = 0.33f;
+		authored.mfDiffuseOpacity = 0.9f;
+		authored.mfDiffuseThreshold = 0.125f;
+		authored.mfDiffuseLifetime = 3.75f;
+		authored.mfDiffuseBuoyancy = 0.6f;
+		authored.mfDiffuseDrag = 0.25f;
+		authored.mlDiffuseBallistic = 0;
 
 		cXmlElement map("MapData", nullptr);
 		FlexConfig::SaveMap(&map, authored);
@@ -168,11 +177,22 @@ namespace
 		flex->SetAttribute("Radius", "0.2m");
 		flex->SetAttribute("MaxParticles", "0");
 		flex->SetAttribute("ScatteringColor", "1 2 0");
-		Check(!FlexConfig::LoadMap(&partial, loaded), "Invalid FleX settings overrode the profile");
+		flex->SetAttribute("MaxDiffuseParticles", "0");
+		flex->SetAttribute("DiffuseBallistic", "2.5");
+		flex->SetAttribute("DiffuseLifetime", "0");
+		flex->SetAttribute("DiffuseOpacity", "1.2");
+		flex->SetAttribute("DiffuseScale", "-1");
+		Check(!FlexConfig::LoadMap(&partial, loaded) && loaded == authored, "Invalid FleX settings overrode the profile");
 		flex->SetAttribute("ParticleFriction", "auto");
 		Check(FlexConfig::LoadMap(&partial, loaded) && loaded.mbAutoParticleFriction &&
 			loaded.GetParticleFriction() == 0.1f * authored.mfDynamicFriction && loaded.HasSameAllocation(authored) &&
 			loaded.mvScatteringColor == authored.mvScatteringColor, "Partial map changed unrelated values");
+
+		flex->SetAttribute("MaxDiffuseParticles", "50000");
+		Check(FlexConfig::LoadMap(&partial, loaded) && loaded.mlMaxDiffuseParticles == 50176,
+			"Unaligned map diffuse limit was not rounded up");
+		FlexConfig::SaveMap(&partial, loaded);
+		Check(flex->GetAttributeString("MaxDiffuseParticles") == "50176", "Map lost aligned diffuse capacity");
 	}
 
 	void CheckMapSession()
@@ -193,8 +213,17 @@ namespace
 		cFlexSettings edit = authored;
 		edit.mfGravity = -4;
 		edit.mlMaxParticles = 2048;
+		edit.mlMaxDiffuseParticles = 8192;
+		edit.mfDiffuseLifetime = 0.5f;
+		edit.mbDiffuseParticles = !authored.mbDiffuseParticles;
 		physics.SetFlexSettings(edit, map);
+		const auto stats = map->GetFlexParticleStats();
+		Check(stats.mlParticles == 1 && stats.mlMaxParticles == authored.mlMaxParticles &&
+			stats.mlMaxDiffuseParticles == authored.mlMaxDiffuseParticles, "Stats used pending map limits");
 		Check(map->GetFlexSettings().mfGravity == -4 && map->GetFlexSettings().HasSameAllocation(authored) &&
+			map->GetFlexSettings().mlMaxDiffuseParticles == authored.mlMaxDiffuseParticles &&
+			map->GetFlexSettings().mfDiffuseLifetime == edit.mfDiffuseLifetime &&
+			map->GetFlexSettings().mbDiffuseParticles == edit.mbDiffuseParticles &&
 			physics.GetFlexSettings(map) == edit && physics.GetFlexSettings() == profile,
 			"Live or pending map settings were applied to the wrong scope");
 		profile.mfGravity = -2;
@@ -420,6 +449,101 @@ namespace
 		CheckSurfaceSamples(world.GetFlexSurfaceParticles(), world.GetFlexParticles(), true, true);
 		world.ClearFlexParticles();
 		Check(world.GetFlexSurfaceParticles().empty(), "Stale surface after clear");
+	}
+
+	void CheckDiffuse(cPhysicsWorldNewton& world)
+	{
+		const auto defaults = world.GetFlexSettings();
+		auto settings = defaults;
+		for(int invalid : {0, -1, cFlexSettings::DiffuseParticleLimit + 1, INT_MAX})
+		{
+			settings.mlMaxDiffuseParticles = invalid;
+			Check(!world.SetFlexSettings(settings), "Invalid diffuse capacity accepted");
+		}
+		Check(cFlexSettings::RoundDiffuseCapacity(1) == 256 && cFlexSettings::RoundDiffuseCapacity(256) == 256 &&
+			cFlexSettings::RoundDiffuseCapacity(257) == 512 &&
+			cFlexSettings::RoundDiffuseCapacity(cFlexSettings::DiffuseParticleLimit) == cFlexSettings::DiffuseParticleLimit,
+			"Incorrect diffuse block rounding");
+		settings.mlMaxParticles = 1000;
+		settings.mlMaxDiffuseParticles = 512;
+		settings.mbDiffuseParticles = true;
+		settings.mfDiffuseLifetime = 0.5f;
+		settings.mfDiffuseThreshold = 1000;
+		Check(world.SetFlexSettings(settings) && world.GetFlexDiffuseParticles().empty(), "Unexpected initial spray");
+
+		// Fill every primary slot. A splash must still produce passive samples
+		// without replacing any fluid or depending on the water surface pass.
+		auto splash = [&]() {
+			Check(world.EmitFlexFluid(cVector3f(0,2.4f,0), cVector3f(0,-6,0), 10), "Could not seed splash");
+			Step(world, 20, 1000);
+			const auto& spray = world.GetFlexDiffuseParticles();
+			Check(!spray.empty() && spray.size() <= settings.mlMaxDiffuseParticles, "Missing or excessive spray");
+			std::printf("Diffuse: %zu of %d slots, %zu fluid particles\n", spray.size(),
+				settings.mlMaxDiffuseParticles, world.GetFlexParticles().size());
+			for(const auto& p : spray)
+				Check(p.mfLife > 0 && p.mfLife <= 1 && std::isfinite(p.mvPosition.SqrLength()) &&
+					std::isfinite(p.mvVelocity.SqrLength()), "Invalid diffuse sample");
+			const auto* data = spray.data();
+			Check(world.GetFlexDiffuseParticles().data() == data, "Repeated query lost diffuse samples");
+		};
+		splash();
+		auto resize = settings;
+		resize.mlMaxDiffuseParticles *= 2;
+		Check(!world.SetFlexSettings(resize), "Resized a live diffuse pool");
+		settings.mfDiffuseThreshold = 0;
+		Check(world.SetFlexSettings(settings) && !world.GetFlexDiffuseParticles().empty(), "Threshold cleared active spray");
+		Step(world, 35, 1000);
+		Check(world.GetFlexDiffuseParticles().empty(), "Spray failed to expire after stopping emission");
+		world.ClearFlexParticles();
+
+		settings.mbSurfaceRendering = false;
+		settings.mfDiffuseThreshold = 1000;
+		Check(world.SetFlexSettings(settings), "Could not enable spray without a surface");
+		splash();
+		settings.mbDiffuseParticles = false;
+		Check(world.SetFlexSettings(settings) && world.GetFlexDiffuseParticles().empty() &&
+			world.GetFlexParticleStats().mlDiffuseParticles == 0, "Stale spray on live disable");
+		Step(world, 1, 1000);
+		settings.mbDiffuseParticles = true;
+		settings.mfDiffuseThreshold = 0;
+		Check(world.SetFlexSettings(settings), "Could not resume diffuse simulation");
+		Step(world, 1, 1000);
+		Check(world.GetFlexDiffuseParticles().empty(), "Disabled spray reappeared");
+		world.ClearFlexParticles();
+
+		// The UI, readback and renderer must all use the full aligned capacity.
+		settings = defaults;
+		settings.mlMaxDiffuseParticles = 50000;
+		settings.mfDiffuseThreshold = 1;
+		Check(world.SetFlexSettings(settings), "Could not change diffuse capacity after clear");
+		const int capacity = world.GetFlexSettings().mlMaxDiffuseParticles;
+		Check(capacity == 50176 && world.GetFlexParticleStats().mlMaxDiffuseParticles == capacity,
+			"Unallocated world did not report the aligned capacity");
+		Check(world.EmitFlexFluid(cVector3f(0,3,0), cVector3f(0,-6,0), 26), "Could not seed large splash");
+		size_t peak = 0;
+		for(int tick = 0; tick < 120; ++tick)
+		{
+			Step(world, 1, 26 * 26 * 26);
+			const auto stats = world.GetFlexParticleStats();
+			const auto& spray = world.GetFlexDiffuseParticles();
+			Check(stats.mlMaxDiffuseParticles == capacity && stats.mlDiffuseParticles >= spray.size() &&
+				stats.mlDiffuseParticles <= capacity && world.GetFlexParticleStats().mlDiffuseParticles == stats.mlDiffuseParticles,
+				"Stats disagree with diffuse pool usage");
+			peak = (std::max)(peak, spray.size());
+			for(const auto& p : spray)
+				Check(std::isfinite(p.mvPosition.SqrLength()) && std::isfinite(p.mvVelocity.SqrLength()),
+					"Corrupt diffuse sample at capacity");
+		}
+		std::printf("Diffuse limit: %zu of %d slots\n", peak, capacity);
+		Check(peak == capacity, "Rounded diffuse slots were not usable");
+		world.ClearFlexParticles();
+		Check(!world.GetFlexParticleStats().mlParticles && !world.GetFlexParticleStats().mlDiffuseParticles,
+			"Particle stats survived a clear");
+		Check(world.SetFlexSettings(defaults), "Could not restore diffuse settings");
+		Check(world.EmitFlexFluid(cVector3f(0,3,0), 0, 1), "Could not restart after a saturated diffuse pool");
+		Step(world, 2, 1);
+		Check(world.GetFlexParticles()[0].y < 3, "Fluid stopped moving after diffuse pool resize");
+		world.ClearFlexParticles();
 	}
 
 	void CheckAreas(cPhysicsWorldNewton& world)
@@ -774,6 +898,7 @@ namespace
 		const int first = solver->AddRigid(samples, a, 12, 1);
 		const int second = solver->AddRigid(samples, b, 12, 1);
 		Check(first && second && first != second, "Could not add two rigids");
+		Check(solver->GetParticleStats().mlParticles == 384, "Stats did not count both rigid bodies");
 		Check(!solver->AddRigid(samples, b, 0, 1), "Zero mass accepted");
 		Check(!solver->AddRigid(samples, cMath::MatrixScale(2), 12, 1), "Scale in pose accepted");
 		// 25^3 fits alone but exceeds capacity with the two 192-particle bodies.
@@ -821,6 +946,7 @@ namespace
 		Check(solver->Emit(cVector3f(0, 5, 0), 0, 6), "Could not emit alongside rigids");
 		step(1);
 		Check(solver->GetParticles().size() == 216, "Mixed solver did not isolate the fluid prefix");
+		Check(solver->GetParticleStats().mlParticles == 192 + 216, "Mixed solver stats lost rigid or fluid samples");
 		CheckSurfaceSamples(solver->GetSurfaceParticles(), solver->GetParticles(), true, true);
 		cFlexFlows flows;
 		auto& drain = flows.areas[1].area;
@@ -942,6 +1068,7 @@ namespace
 		CheckCapacity(world);
 		CheckPhysics(world);
 		CheckSurface(world);
+		CheckDiffuse(world);
 		CheckAreas(world);
 		CheckFluidTools(world);
 		CheckFluidBall(world);

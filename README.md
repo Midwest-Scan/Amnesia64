@@ -154,14 +154,14 @@ previews use the actual spacing in the world.
 
 | Flow Behavior | Effect | Selected viewport |
 | --- | --- | --- |
-| Geometry | Fill the box once on activation. The default speed is zero. | Particle count and solver capacity |
+| Geometry | Fill the box once on activation. The default speed is zero. | `Particles: count / capacity` for the selected volume |
 | Inflow | Emit layers from the +Z face. The starting speed is 1 m/s. Zero stops the flow. | Flow rate in particles/s and solver capacity |
 | Outflow | Remove fluid crossing the box, including fast particles crossing a thin drain. Rigid bodies are unaffected. | Orange outline with six inward arrows |
 
 **Edit > FleX settings** edits the current level. New levels and older maps
 without FleX settings start with the engine defaults shown below. **Apply**
 updates previews and particle counts immediately and supports Undo and Redo.
-Every full map save writes all four tabs to a `<FleX>` element under
+Every full map save writes all five tabs to a `<FleX>` element under
 `<MapData>`. Reopening the level restores those values. The editor never
 reads or writes the player's FleX preferences.
 
@@ -188,7 +188,7 @@ Individual fluid particles remain transient.
 
 Press the **backquote / tilde** key (below Esc on a US keyboard) during play
 or in a menu to open **FleX settings**. The simulation keeps running during
-play. **Apply** validates all four tabs. **Defaults** fills in the engine
+play. **Apply** validates all five tabs. **Defaults** fills in the engine
 values below. **Close**, **Esc** or the same hotkey discards unapplied edits.
 
 - **Maps with FleX settings** use the level's values. In-game edits apply
@@ -222,7 +222,10 @@ use the same attributes and validation rules.
       Iterations="4" Substeps="3" PlayerCollision="true" MaxParticles="100000"
       SurfaceRendering="true" ScreenSpaceReflections="true" Caustics="true"
       GGX="true" SurfaceRoughness="0.18" Turbidity="0"
-      Smoothing="1" AnisotropyScale="1.25" ScatteringColor="0.35 0.32 0.24" />
+      Smoothing="1" AnisotropyScale="1.25" ScatteringColor="0.35 0.32 0.24"
+      DiffuseParticles="true" MaxDiffuseParticles="16384" DiffuseScale="0.16"
+      DiffuseOpacity="0.5" DiffuseThreshold="10000" DiffuseLifetime="2"
+      DiffuseBuoyancy="1" DiffuseDrag="0.8" DiffuseBallistic="4" />
 ```
 
 **Physics** controls fluid behavior. Adhesion attracts fluid to solid surfaces,
@@ -252,8 +255,9 @@ each). Increasing either costs GPU time. Disabling **Player collision** lets
 FleX particles and rigid bodies pass through the player. NPCs, other colliders
 and grabbing remain available.
 
-All FleX particles in a physics world share the `MaxParticles` budget. Once
-the world has a solver or cached rigid samples, changing the particle limit,
+Fluid and rigid samples share the `MaxParticles` budget. Spray, foam and
+bubbles have a separate `MaxDiffuseParticles` pool. Once the world has a
+solver or cached rigid samples, changing either particle limit, the
 radius or either distance ratio shows a red notice on every tab. Reload the
 map after applying to use the new values. In worlds with only fluid and no
 cached rigid samples, **F7** also releases the solver so the next emission
@@ -262,7 +266,7 @@ clearing the simulation.
 
 The solver reserves memory when the first body or fluid is created. Larger
 budgets use more GPU and host memory even when only a few particles are active.
-The engine accepts whole numbers from 1 to 5,592,405 to keep neighbor buffer
+The primary limit accepts whole numbers from 1 to 5,592,405 to keep neighbor buffer
 sizes within a signed 32-bit byte count. Available memory can limit the
 practical size further.
 
@@ -273,6 +277,37 @@ buffer. Only active particles are updated and drawn.
 
 At 100,000 slots, the surface mesh uses about 24 MiB each in host and GPU
 memory. Debug spheres alone use about 10 MiB each.
+
+### Diffuse particles
+
+The **Diffuse** tab controls the small droplets, foam and bubbles that FleX
+generates in turbulent water. These particles follow the liquid without
+applying forces to it. They cannot be grabbed and do not count toward a
+level's fluid budget. **F7** clears both the water and the spray.
+
+Unchecking **Enable spray and foam** grays out the other diffuse controls.
+The particle limit rounds up to a multiple of 256 when you press Enter,
+leave the field or apply the settings. For example, entering 50,000 sets
+the limit to 50,176. Maps and player preferences use this same value on
+both CUDA and D3D11.
+
+| Setting | Effect |
+| --- | --- |
+| `DiffuseParticles` | Enable the effect. Switching it off clears existing spray immediately. The solver keeps its reserved slots so you can switch it back on during play. |
+| `MaxDiffuseParticles` | Reserve 256 to 1,048,576 diffuse slots per solver. The default is 16,384. |
+| `DiffuseScale` | Droplet radius as a multiple of the rest distance, from 0.01 to 2. |
+| `DiffuseOpacity` | Opacity from 0 to 1. Zero hides spray while it continues to simulate. |
+| `DiffuseThreshold` | Higher values require a more energetic splash. The maximum is 1,000,000. Set to zero to stop spawning and let existing particles fade. |
+| `DiffuseLifetime` | Maximum lifetime in simulated seconds, from 0.01 to 30. Values shorter than one simulation tick can expire before the first draw. |
+| `DiffuseBuoyancy` | Strength of the force opposing gravity in water, from 0 to 10. |
+| `DiffuseDrag` | How strongly droplets follow nearby fluid, from 0 to 10. |
+| `DiffuseBallistic` | Fluid neighbor count below which a droplet moves freely as spray, from 0 to 96. Lower values keep more foam moving with shallow water. |
+
+Lux stretches fast droplets along their motion and fades bubbles below
+the visible water surface. Diffuse particles are visual tracers. They can
+pass through solid geometry, which hides them from view while it lies
+between them and the camera. Outflow areas hide tracers inside their bounds.
+Draining all fluid clears the remaining tracers.
 
 ### Liquid rendering
 
@@ -341,8 +376,15 @@ anisotropy data falls back independently to raw centers or spherical samples.
 Press **F6** to toggle the FleX gun. With your hands free, tap **right mouse**
 to fire or hold it for a continuous stream along your line of sight. The wheel
 adjusts the speed by 1 m/s per step from 0 to 15 m/s. Zero stops the flow.
-The speed starts at 3 m/s each time Lux launches and survives toggling the gun
-and changing maps.
+The speed starts at 3 m/s each time Lux launches. The gun stays in its
+current mode and keeps its speed across map changes and reloads. Press
+**right mouse** again to start a new stream after a transition.
+
+While the gun is on, the upper left shows its inflow velocity in m/s.
+Enable **F1 > Show FleX info** in the debug toolbar to see particle counts
+against the current world's limits. **Particles** includes both fluid and
+rigid samples. **Diffuse** shows the separate pool when spray and foam
+are enabled. Pending limits appear here once the solver is recreated.
 
 With the gun on or off, hold **left mouse** on liquid within normal grab reach.
 The selected particle draws in nearby water to form a ball. With the default
@@ -389,7 +431,7 @@ MSBuild.exe HPL2\tests\FlexSmoke.vcxproj /t:Run /p:Configuration=Release /p:Plat
 ```
 
 The test covers map settings round trips, session isolation, surface readback,
-smoothing, anisotropy, live water shading settings, XML validation,
+smoothing, anisotropy, diffuse emission, capacity and expiry, live water shading settings, XML validation,
 mesh sampling, cache reuse, pivot transforms,
 stream direction and timing, gathering water around obstacles and outflows, throw velocity,
 spin, sliding friction, holder collision filtering, fluid and
