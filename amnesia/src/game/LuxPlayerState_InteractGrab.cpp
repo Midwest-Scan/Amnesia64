@@ -117,13 +117,25 @@ void cLuxPlayerState_InteractGrab::BeginFlexGrab(int alHandle, const cVector3f& 
 	gpBase->mpHintHandler->Add("EntityGrab", kTranslate("Hints", "EntityGrab02"), 0);
 }
 
+void cLuxPlayerState_InteractGrab::BeginFlexFluidGrab(float afMaxDistance)
+{
+	iPhysicsWorld* world = GetRunningFlexWorld();
+	cCamera* camera = mpPlayer->GetCamera();
+	if(!world || !world->BeginFlexFluidGrab(camera->GetPosition(), camera->GetForward(), afMaxDistance)) return;
+
+	mbFlexFluid = true;
+	mvFluidThrowVelocity = 0;
+	mvCurrentFocusPos = camera->GetPosition() + camera->GetForward() * afMaxDistance;
+	mpPlayer->ChangeState(eLuxPlayerState_InteractGrab);
+}
+
 //-----------------------------------------------------------------------
 
 void cLuxPlayerState_InteractGrab::OnEnterState(eLuxPlayerState aPrevState)
 {
 	/////////////////////////////////
 	//Get the variables
-	if(mlFlexHandle)
+	if(IsHoldingFlex())
 	{
 		mpCurrentProp = nullptr;
 		mpCurrentBody = nullptr;
@@ -136,6 +148,19 @@ void cLuxPlayerState_InteractGrab::OnEnterState(eLuxPlayerState aPrevState)
 	}
 
 	cCamera *pCam = mpPlayer->GetCamera();
+	mvBodyProperties.clear();
+	if(mpGrabData->mbGrabUseDepth)
+	{
+		mfDepth = mpGrabData->mfGrabDepth;
+	}
+	else
+	{
+		mfDepth = cMath::Vector3Dist(mvCurrentFocusPos, pCam->GetPosition())-0.08f;
+		if(IsHoldingFlex()) mfDepth = cMath::Max(mfDepth, mpGrabData->mfGrabMinDepth);
+	}
+
+	// Liquid shares the grab controls, but has no body, mass override or rotation.
+	if(mbFlexFluid) return;
 	const cMatrixf& bodyTransform = mlFlexHandle ? mFlexMotion.mtxTransform : mpCurrentBody->GetLocalMatrix();
 
 	//////////////////////////////
@@ -163,21 +188,8 @@ void cLuxPlayerState_InteractGrab::OnEnterState(eLuxPlayerState aPrevState)
 		mvLocalBodyOffset = cMath::MatrixMul( mtxInvCamRot, mvLocalBodyOffset);
 	}
 	
-	if(mpGrabData->mbGrabUseDepth)
-	{
-		mfDepth = mpGrabData->mfGrabDepth;
-	}
-	else
-	{
-		mfDepth = cMath::Vector3Dist(mvCurrentFocusPos, pCam->GetPosition())-0.08f;
-		if(mlFlexHandle) mfDepth = cMath::Max(mfDepth, mpGrabData->mfGrabMinDepth);
-	}
-	
-
-
 	//////////////////////////////
 	//Save properties of the current body and all bodies attached to it
-	mvBodyProperties.clear();
 	if(mpCurrentBody) SaveBodyProperties(mpCurrentBody);
 
 	//////////////////////////////
@@ -285,6 +297,13 @@ void cLuxPlayerState_InteractGrab::OnEnterState(eLuxPlayerState aPrevState)
 
 void cLuxPlayerState_InteractGrab::OnLeaveState(eLuxPlayerState aNewState)
 {
+	if(mbFlexFluid)
+	{
+		if(iPhysicsWorld* world = GetGrabWorld()) world->ReleaseFlexFluidGrab(mvFluidThrowVelocity);
+		mbFlexFluid = false;
+		return;
+	}
+
 	///////////////////////
 	//Reset Material
 	/*cMeshEntity *pMeshEntity = mpCurrentProp->GetMeshEntity();
@@ -343,6 +362,15 @@ void cLuxPlayerState_InteractGrab::PostUpdate(float afTimeStep)
 	/////////////////////////////////////
 	// Init
 	if(afTimeStep <= 0) return;
+	cCamera *pCam = mpPlayer->GetCamera();
+	if(mbFlexFluid)
+	{
+		iPhysicsWorld* world = GetRunningFlexWorld();
+		if(!world || !world->MoveFlexFluidGrab(pCam->GetPosition() + pCam->GetForward() * mfDepth))
+			mpPlayer->ChangeState(mPreviousState);
+		return;
+	}
+
 	iPhysicsWorld* pPhysicsWorld = nullptr;
 	if(mlFlexHandle)
 	{
@@ -358,7 +386,6 @@ void cLuxPlayerState_InteractGrab::PostUpdate(float afTimeStep)
 		afTimeStep *= pPhysicsWorld->GetFlexSettings().mfTimeScale;
 	}
 
-	cCamera *pCam = mpPlayer->GetCamera();
 	const cMatrixf& bodyTransform = mlFlexHandle ? mFlexMotion.mtxTransform : mpCurrentBody->GetLocalMatrix();
 
 	/////////////////////////////////////
@@ -526,7 +553,11 @@ bool cLuxPlayerState_InteractGrab::OnDoAction(eLuxPlayerAction aAction,bool abPr
 		if(abPressed)
 		{
 			const cVector3f impulse = mpPlayer->GetCamera()->GetForward() * mpGrabData->mfGrabThrowImpulse;
-			if(mlFlexHandle)
+			if(mbFlexFluid)
+			{
+				if(GetRunningFlexWorld()) mvFluidThrowVelocity = impulse;
+			}
+			else if(mlFlexHandle)
 			{
 				// Throw speed is already in metres per simulated second.
 				if(iPhysicsWorld* world = GetRunningFlexWorld()) world->SetFlexRigidVelocity(mlFlexHandle, impulse, 0);
@@ -560,6 +591,7 @@ void cLuxPlayerState_InteractGrab::OnScroll(float afAmount)
 
 bool cLuxPlayerState_InteractGrab::OnAddYaw(float afAmount)
 {
+	if(mbFlexFluid) return true;
 	cInput* pInput = gpBase->mpEngine->GetInput();
 	if(pInput->IsTriggerd(eLuxAction_Rotate) && mpGrabData->mbUseRotation)
 	{
@@ -572,6 +604,7 @@ bool cLuxPlayerState_InteractGrab::OnAddYaw(float afAmount)
 
 bool cLuxPlayerState_InteractGrab::OnAddPitch(float afAmount)
 {
+	if(mbFlexFluid) return true;
 	cInput* pInput = gpBase->mpEngine->GetInput();
 	if(pInput->IsTriggerd(eLuxAction_Rotate) && mpGrabData->mbUseRotation)
 	{

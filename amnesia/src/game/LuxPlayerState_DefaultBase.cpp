@@ -127,6 +127,12 @@ void iLuxPlayerState_DefaultBase::ClearFocus()
 
 //-----------------------------------------------------------------------
 
+bool iLuxPlayerState_DefaultBase::CanFocusFlex() const
+{
+	return (mType == eLuxPlayerState_Normal || mType == eLuxPlayerState_HandObject) &&
+		mpPlayer->GetCurrentMoveStateData()->GetAllowsInteraction();
+}
+
 void iLuxPlayerState_DefaultBase::UpdateFocus()
 {
 	cLuxMap *pMap = gpBase->mpMapHandler->GetCurrentMap();
@@ -146,8 +152,7 @@ void iLuxPlayerState_DefaultBase::UpdateFocus()
 
 	// The Newton hit includes walls without an entity. Never pick through one.
 	mlFlexRigidInFocus = 0;
-	if((mType == eLuxPlayerState_Normal || mType == eLuxPlayerState_HandObject) &&
-		mpPlayer->GetCurrentMoveStateData()->GetAllowsInteraction())
+	if(CanFocusFlex())
 	{
 		// Some Newton entities can be used from beyond grab reach.
 		float fDistance = mfFlexGrabDistance;
@@ -234,6 +239,22 @@ bool iLuxPlayerState_DefaultBase::OnDoAction(eLuxPlayerAction aAction,bool abPre
 				iLuxEntity *pEntity = mpEntityInFocus;
 				pEntity->OnInteract(mpBodyInFocus,mvFocusPos);
 				pEntity->RunInteractCallbackFunc();
+			}
+			else if(CanFocusFlex())
+			{
+				cLuxMap* map = gpBase->mpMapHandler->GetCurrentMap();
+				iPhysicsWorld* world = map ? map->GetPhysicsWorld() : nullptr;
+				if(!world || !world->HasFlexSolver()) return false;
+
+				// Only pick liquid on press, after all ordinary interactions. Refresh
+				// the ray so walls and non-grabbable FleX meshes still limit its reach.
+				UpdateFocus();
+				if(!HasFlexFocus() && !CanInteractWithEntity())
+				{
+					auto* pGrab = static_cast<cLuxPlayerState_InteractGrab*>(
+						mpPlayer->GetStateData(eLuxPlayerState_InteractGrab));
+					pGrab->BeginFlexFluidGrab(cMath::Min(mfFlexGrabDistance, mfFocusDistance));
+				}
 			}
 			return false;
 		}

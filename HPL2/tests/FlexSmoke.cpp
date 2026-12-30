@@ -14,6 +14,7 @@
 #include "physics/PhysicsBody.h"
 #include "resources/BinaryBuffer.h"
 #include "system/LowLevelSystem.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -574,6 +575,189 @@ namespace
 		Check(world.SetFlexSettings(defaults), "Could not restore area settings");
 	}
 
+	void CheckFluidTools(cPhysicsWorldNewton& world)
+	{
+		const auto defaults = world.GetFlexSettings();
+		auto settings = defaults;
+		settings.mlMaxParticles = 158; // Three circular layers plus two spare slots.
+		settings.mfRadius = 0.125f;
+		settings.mfRestDistanceRatio = 1;
+		settings.mfGravity = settings.mfCohesion = settings.mfViscosity = 0;
+		Check(world.SetFlexSettings(settings), "Could not configure fluid tools");
+		const cVector3f center(0, 4, 0), forward(1, 0, 0);
+		cMatrixf nozzle = cMath::MatrixRotateY(kPi2f);
+		nozzle.SetTranslation(center);
+		Check(!world.QueueFlexStream(nozzle, 0) && !world.QueueFlexStream(nozzle, 16) &&
+			!world.HasFlexSolver(), "Invalid stream speed allocated a solver");
+		// At half a layer per tick a tap still fires. Only consecutive requests
+		// accumulate distance, and a stopped stream cannot emit on its own.
+		for(int i = 0; i < 3; ++i)
+		{
+			Check(world.QueueFlexStream(nozzle, 3.75f), "Stream request failed");
+			Step(world, 1, i == 2 ? 104 : 52);
+		}
+		Step(world, 2, 104);
+		Check(std::abs(world.GetFlexParticles().front().x - 0.3125f) < 0.005f,
+			"Stream did not travel along the nozzle axis at the requested speed");
+		Check(world.QueueFlexStream(nozzle, 15), "Fast stream request failed");
+		Step(world, 1, 156);
+		Check(world.QueueFlexStream(nozzle, 15), "Full stream request failed");
+		Step(world, 1, 156);
+		world.ClearFlexParticles();
+
+		// A queued shot cannot survive a pause. At half time the fastest
+		// stream produces just one layer at this spacing.
+		Check(world.QueueFlexStream(nozzle, 15), "Could not queue stream before pause");
+		settings.mfTimeScale = 0;
+		Check(world.SetFlexSettings(settings), "Could not pause stream");
+		Step(world, 1, 0);
+		settings.mfTimeScale = 0.5f;
+		Check(world.SetFlexSettings(settings), "Could not resume stream");
+		Step(world, 1, 0);
+		Check(world.QueueFlexStream(nozzle, 15), "Could not queue half-time stream");
+		Step(world, 1, 52);
+		world.ClearFlexParticles();
+		settings.mfTimeScale = 1;
+		Check(world.SetFlexSettings(settings), "Could not restore normal speed");
+
+		// Drain slot zero while the held pair occupies the tail. The moved
+		// particle must stay held and a new particle in its old slot must not.
+		const cVector3f spare(3, 4, 0), other(-3, 4, 0);
+		Check(world.EmitFlexFluid(other, 0, 1) && world.EmitFlexFluid(spare, 0, 1) &&
+			world.EmitFlexFluid(center, 0, 1) && world.EmitFlexFluid(center + cVector3f(0, 0.15f, 0), 0, 1),
+			"Could not seed fluid grab probes");
+		float depth = 0.9f;
+		Check(!world.BeginFlexFluidGrab(center - forward, forward, depth), "Grab reached past an occluder");
+		depth = 2;
+		Check(world.BeginFlexFluidGrab(center - forward, forward, depth) && std::abs(depth - 1) < 0.001f,
+			"Grab missed the nearest fluid");
+		cFlexArea drain;
+		drain.mBehavior = eFlexFlowBehavior_Outflow;
+		drain.mtxTransform.SetTranslation(other);
+		Check(world.SetFlexArea(9, drain) && world.MoveFlexFluidGrab(center + forward), "Could not move fluid");
+		Step(world, 1, 3);
+		world.RemoveFlexArea(9);
+		Check(world.EmitFlexFluid(other, 0, 1), "Could not reuse the old held slot");
+		Step(world, 14, 4);
+		const auto& p = world.GetFlexParticles();
+		Check((p[2] - center - forward).Length() < 0.02f &&
+			std::abs((p[0] - p[2]).Length() - settings.GetSpacing()) < 0.01f && p[1] == spare && p[3] == other,
+			"Grab lost its center, spacing or particle identity during compaction");
+		const auto beforeThrow = p[0];
+		world.ReleaseFlexFluidGrab(forward * 10);
+		Step(world, 3, 4);
+		Check((p[0] - beforeThrow - forward * 0.5f).Length() < 0.02f && std::abs(p[2].x - 1.5f) < 0.02f &&
+			p[1] == spare && p[3] == other && !world.MoveFlexFluidGrab(center), "Fluid throw failed");
+
+		depth = 2;
+		Check(world.BeginFlexFluidGrab(center, forward, depth), "Could not grab thrown fluid");
+		Step(world, 4, 4);
+		drain.mtxTransform.SetTranslation(p[2]);
+		Check(world.SetFlexArea(9, drain), "Could not drain held fluid");
+		Step(world, 1, 2);
+		Check(!world.MoveFlexFluidGrab(center), "Empty selection remained held after outflow");
+		world.RemoveFlexArea(9);
+		world.ClearFlexParticles();
+		Check(world.SetFlexSettings(defaults), "Could not restore fluid tool settings");
+	}
+
+	void CheckFluidBall(cPhysicsWorldNewton& world)
+	{
+		const auto defaults = world.GetFlexSettings();
+		auto settings = defaults;
+		settings.mlMaxParticles = 128;
+		settings.mfRadius = 0.125f;
+		settings.mfRestDistanceRatio = 0.8f;
+		settings.mfGravity = settings.mfCohesion = settings.mfViscosity = 0;
+		Check(world.SetFlexSettings(settings), "Could not configure fluid ball");
+		const cVector3f center(0, 4, 0), up(0, 1, 0), side(0.4f, 0, 0);
+		auto grab = [&]() {
+			float depth = 2;
+			Check(world.BeginFlexFluidGrab(center + up, up * -1.0f, depth), "Could not grab seed");
+		};
+
+		// A lone seed can gather later arrivals, but only with a clear path.
+		auto* wall = world.CreateBody("Divider", world.CreateBoxShape(cVector3f(0.05f, 1, 1), nullptr));
+		wall->SetPosition(center + side * 0.5f);
+		Check(world.EmitFlexFluid(center, 0, 1), "Could not seed ball");
+		grab();
+		Step(world, 15, 1);
+		Check(world.EmitFlexFluid(center + side, 0, 1), "Could not add late arrival");
+		Step(world, 20, 2);
+		const auto& pair = world.GetFlexParticles();
+		Check((pair[1] - center - side).Length() < 0.005f, "Grab pulled water through wall");
+		world.DestroyBody(wall);
+		Step(world, 20, 2);
+		Check(std::abs((pair[1] - center).Length() - settings.GetSpacing()) < 0.01f,
+			"Grab did not gather newly accessible fluid");
+
+		cFlexArea drain;
+		drain.mBehavior = eFlexFlowBehavior_Outflow;
+		drain.mvSize = cVector3f(0.06f);
+		drain.mtxTransform.SetTranslation(center);
+		Check(world.SetFlexArea(9, drain), "Could not drain only the seed");
+		Step(world, 1, 1);
+		world.RemoveFlexArea(9);
+		Check(world.MoveFlexFluidGrab(center + up), "Losing the seed dropped the rest of the ball");
+		Step(world, 20, 1);
+		Check((pair[0] - center - up).Length() < 0.01f, "Survivor did not take the center");
+		world.ClearFlexParticles();
+
+		// A flat sheet should become a filled ball. At 10 cm spacing there
+		// are two layers around the center, leaving the rest of the pool free.
+		cFlexArea pool;
+		pool.mvSize = cVector3f(9, 1, 9) * settings.GetSpacing();
+		pool.mtxTransform.SetTranslation(center);
+		Check(world.SetFlexArea(10, pool), "Could not seed a shallow pool");
+		Step(world, 1, 81);
+		world.RemoveFlexArea(10);
+		grab();
+		Step(world, 24, 81);
+		const auto target = center + up;
+		Check(world.MoveFlexFluidGrab(target), "Could not lift ball");
+		Step(world, 20, 81);
+		int gathered = 0;
+		cVector3f extent(0);
+		for(const auto& p : world.GetFlexParticles())
+		{
+			const auto offset = p - target;
+			if(offset.Length() > 0.24f) continue;
+			++gathered;
+			for(int i = 0; i < 3; ++i)
+				extent.v[i] = (std::max)(extent.v[i], std::abs(offset.v[i]));
+		}
+		std::printf("Fluid ball: %d of 81 particles, extents %.3f %.3f %.3f m\n", gathered, extent.x, extent.y, extent.z);
+		Check(gathered == 61 && (extent - cVector3f(0.2f)).Length() < 0.03f, "Ball size or shape changed");
+		Check(world.EmitFlexFluid(target + side, 0, 1), "Could not add full-ball probe");
+		Step(world, 15, 82);
+		Check((world.GetFlexParticles().back() - target - side).Length() < 0.005f,
+			"Full ball kept gathering particles");
+		world.ReleaseFlexFluidGrab();
+		world.ClearFlexParticles();
+
+		// At the default spacing a full ball has three layers. Throw it
+		// straight up and verify that only those samples leave the sheet.
+		settings.mlMaxParticles = 400;
+		settings.mfRadius = 0.1f;
+		settings.mfRestDistanceRatio = 0.65f;
+		pool.mvSize = cVector3f(19, 1, 19) * settings.GetSpacing();
+		Check(world.SetFlexSettings(settings) && world.SetFlexArea(10, pool), "Could not seed default pool");
+		Step(world, 1, 361);
+		world.RemoveFlexArea(10);
+		grab();
+		Step(world, 24, 361);
+		Check(world.MoveFlexFluidGrab(target), "Could not lift full ball");
+		Step(world, 24, 361);
+		world.ReleaseFlexFluidGrab(up * 10);
+		Step(world, 3, 361);
+		int thrown = 0;
+		for(const auto& p : world.GetFlexParticles())
+			if((p - target - up * 0.5f).Length() < 0.24f) ++thrown;
+		Check(thrown == 169, "Throw did not carry the full ball at default spacing");
+		world.ClearFlexParticles();
+		Check(world.SetFlexSettings(defaults), "Could not restore settings after ball test");
+	}
+
 	void CheckRigids(cPhysicsWorldNewton& world)
 	{
 		auto solver = iFlexWorld::Create(world.GetFlexSettings());
@@ -759,6 +943,8 @@ namespace
 		CheckPhysics(world);
 		CheckSurface(world);
 		CheckAreas(world);
+		CheckFluidTools(world);
+		CheckFluidBall(world);
 
 		// The mixed rigid/fluid and final append tests depend on an exact budget.
 		auto budget = world.GetFlexSettings();

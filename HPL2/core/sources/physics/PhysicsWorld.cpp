@@ -234,6 +234,28 @@ namespace hpl {
 		return mpFlex && mpFlex->Emit(avCenter, avVelocity, alSide);
 	}
 
+	bool iPhysicsWorld::QueueFlexStream(const cMatrixf& nozzle, float speed)
+	{
+		if(!(speed > 0 && speed <= cFlexArea::MaxSpeed) || mFlexSettings.mfTimeScale == 0) return false;
+		if(!mpFlex) mpFlex = iFlexWorld::Create(mFlexSettings);
+		return mpFlex && mpFlex->QueueStream(nozzle, speed);
+	}
+
+	bool iPhysicsWorld::BeginFlexFluidGrab(const cVector3f& origin, const cVector3f& direction, float& distance)
+	{
+		return mpFlex && mFlexSettings.mfTimeScale > 0 && mpFlex->BeginFluidGrab(origin, direction, distance);
+	}
+
+	bool iPhysicsWorld::MoveFlexFluidGrab(const cVector3f& target)
+	{
+		return mpFlex && mFlexSettings.mfTimeScale > 0 && mpFlex->MoveFluidGrab(target);
+	}
+
+	void iPhysicsWorld::ReleaseFlexFluidGrab(const cVector3f& velocity)
+	{
+		if(mpFlex) mpFlex->ReleaseFluidGrab(velocity);
+	}
+
 	bool iPhysicsWorld::SetFlexArea(int id, const cFlexArea& area)
 	{
 		if(!area.IsValid()) return false;

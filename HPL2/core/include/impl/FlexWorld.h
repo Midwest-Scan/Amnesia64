@@ -35,6 +35,10 @@ namespace hpl {
 		static std::unique_ptr<iFlexWorld> Create(const cFlexSettings& aSettings);
 		virtual ~iFlexWorld() = default;
 		virtual bool Emit(const cVector3f& avCenter, const cVector3f& avVelocity, int alSide) = 0;
+		virtual bool QueueStream(const cMatrixf& aNozzle, float afSpeed) = 0;
+		virtual bool BeginFluidGrab(const cVector3f& avOrigin, const cVector3f& avDirection, float& afDistance) = 0;
+		virtual bool MoveFluidGrab(const cVector3f& avTarget) = 0;
+		virtual void ReleaseFluidGrab(const cVector3f& avVelocity) = 0;
 		virtual void ClearFluid() = 0;
 		// Samples include asset scale. Transform is the mesh pivot's world pose.
 		virtual int AddRigid(const std::vector<cVector3f>& avLocalParticles, const cMatrixf& aTransform,

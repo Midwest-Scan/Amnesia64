@@ -69,7 +69,8 @@ public:
 	virtual ~cLuxPlayerState_InteractGrab();
 
 	void BeginFlexGrab(int alHandle, const cVector3f& avHitPosition);
-	bool IsHoldingFlex() const { return mlFlexHandle != 0; }
+	void BeginFlexFluidGrab(float afMaxDistance);
+	bool IsHoldingFlex() const { return mlFlexHandle != 0 || mbFlexFluid; }
 	void OnEnterState(eLuxPlayerState aPrevState);
 	void OnLeaveState(eLuxPlayerState aNewState);
 
@@ -111,6 +112,8 @@ protected:
 	cLuxInteractData_Grab mFlexGrabData{};
 	int mlFlexHandle = 0;
 	cFlexRigidMotion mFlexMotion;
+	bool mbFlexFluid = false;
+	cVector3f mvFluidThrowVelocity;
 
 	float mfMaxForce;
 	float mfMaxTorque;

@@ -38,6 +38,8 @@ namespace hpl {
 		 * \return 
 		 */
 		virtual bool ButtonIsDown(eMouseButton)=0;
+		// Signed wheel steps this update, including consecutive or batched events.
+		int GetWheelDelta() const { return mlWheelDelta; }
 		/**
 		 * Get the absolute pos of the mouse.
 		 * \return 
@@ -58,6 +60,8 @@ namespace hpl {
 		 * \return enum of the button.
 		 */
 		virtual eMouseButton StringToButton(const tString&);
+	protected:
+		int mlWheelDelta = 0;
 	};
 
 };

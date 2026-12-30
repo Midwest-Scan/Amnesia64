@@ -84,7 +84,7 @@ public:
 	void Update(float afTimeStep);
 	void Reset();
 	// The settings panel borrows the current map's physics world.
-	void DestroyWorldEntities(cLuxMap*) override { CloseFlexMenu(); }
+	void DestroyWorldEntities(cLuxMap*) override { mbFlexFiring = false; CloseFlexMenu(); }
 	void OnPostRender(float afFrameTime);
 
 	tWString GetInputName(const tString& asActionName);
@@ -133,7 +133,9 @@ private:
 	bool UpdateGamepadUIInput();
 	
 	void UpdateGameInput();
-	void UpdateGamePlayerInput();
+	void UpdateGamePlayerInput(bool abRightPressed);
+	bool CanFireFlexGun() const;
+	void ShowFlexGunSpeed();
 	void UpdateGameMessageInput();
 	void UpdateGameEffectInput();
 	
@@ -168,6 +170,9 @@ private:
 	cLuxPlayer *mpPlayer;
 	cFlexSettingsPanel* mpFlexMenu = NULL;
 	bool mbFlexMouseReleased = false;
+	bool mbFlexGun = false;
+	bool mbFlexFiring = false;
+	int mlFlexGunSpeed = 3; // m/s, scoped to this game session
 
 	eLuxInputState mState;
 

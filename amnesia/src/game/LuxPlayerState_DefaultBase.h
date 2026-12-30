@@ -96,6 +96,7 @@ protected:
 private:
 	void ClearFocus();
 	void UpdateFocus();
+	bool CanFocusFlex() const;
 
 	int mlFlexRigidInFocus;
 	float mfFlexGrabDistance;

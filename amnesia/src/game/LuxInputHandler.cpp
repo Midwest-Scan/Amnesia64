@@ -19,9 +19,11 @@
 
 #include "LuxInputHandler.h"
 #include "gui/FlexSettingsPanel.h"
+#include "physics/FlexArea.h"
 
 #include "LuxPlayer.h"
 #include "LuxPlayerState.h"
+#include "LuxMoveState.h"
 #include "LuxPlayerHelpers.h"
 
 #include "LuxPreMenu.h"
@@ -82,7 +84,7 @@ static cLuxAction gvLuxActions[] =
 	cLuxAction("QuickSave",eLuxAction_QuickSave,	false, eLuxActionCategory_System),
 	cLuxAction("QuickLoad",eLuxAction_QuickLoad,	false, eLuxActionCategory_System),
 	cLuxAction("FastForward",eLuxAction_FastForward,	false, eLuxActionCategory_System),
-	cLuxAction("EmitFlexFluid", eLuxAction_EmitFlexFluid, false, eLuxActionCategory_System),
+	cLuxAction("ToggleFlexGun", eLuxAction_ToggleFlexGun, false, eLuxActionCategory_System),
 	cLuxAction("ClearFlexParticles", eLuxAction_ClearFlexParticles, false, eLuxActionCategory_System),
 	cLuxAction("FlexSettings", eLuxAction_FlexSettings, false, eLuxActionCategory_System),
 
@@ -194,7 +196,7 @@ static cLuxInput gvLuxInputs[] =
 	cLuxInput("Keyboard", eKey_F4, eLuxAction_QuickSave),
 	cLuxInput("Keyboard", eKey_F5, eLuxAction_QuickLoad),
 	cLuxInput("Keyboard", eKey_F3, eLuxAction_FastForward),
-	cLuxInput("Keyboard", eKey_F6, eLuxAction_EmitFlexFluid),
+	cLuxInput("Keyboard", eKey_F6, eLuxAction_ToggleFlexGun),
 	cLuxInput("Keyboard", eKey_F7, eLuxAction_ClearFlexParticles),
 	cLuxInput("Keyboard", eKey_BackQuote, eLuxAction_FlexSettings),
 	
@@ -515,6 +517,7 @@ void cLuxInputHandler::Update(float afTimeStep)
 		cLuxMap* map = gpBase->mpMapHandler->GetCurrentMap();
 		if(mpFlexMenu->Open(map ? map->GetPhysicsWorld() : NULL))
 		{
+			mbFlexFiring = false;
 			mbFlexMouseReleased = captured;
 			if(captured)
 			{
@@ -588,6 +591,7 @@ void cLuxInputHandler::CloseFlexMenu()
 
 void cLuxInputHandler::Reset()
 {
+	mbFlexGun = mbFlexFiring = false;
 	CloseFlexMenu();
 }
 
@@ -617,6 +621,7 @@ tWString cLuxInputHandler::GetInputName(const tString& asActionName)
 
 void cLuxInputHandler::ChangeState(eLuxInputState aState)
 {
+	mbFlexFiring = false;
 	CloseFlexMenu();
 	mState = aState;
 	
@@ -1039,37 +1044,53 @@ void cLuxInputHandler::UpdateGameInput()
 
 	////////////////////
 	// Player or other
+	// Consume the physical press even while paused or holding something.
+	// A button still down after a throw or a menu must not start a stream.
+	const bool rightPressed = mpInput->BecameTriggerd(eLuxAction_RightClick);
 	if(gpBase->mpMessageHandler->IsPauseMessageActive())
 	{
+		mbFlexFiring = false;
 		UpdateGameMessageInput();
 	}
 	else if(gpBase->mpEffectHandler->GetPlayerIsPaused())
 	{
+		mbFlexFiring = false;
 		UpdateGameEffectInput();
 	}
 	else
 	{
-		UpdateGamePlayerInput();
+		UpdateGamePlayerInput(rightPressed);
 	}
 	
 }
 //-----------------------------------------------------------------------
 
-static void EmitFlexTestBlock(iPhysicsWorld* apWorld, cCamera* apCamera)
+bool cLuxInputHandler::CanFireFlexGun() const
 {
+	const auto state = mpPlayer->GetCurrentState();
+	return mbFlexGun && mState == eLuxInputState_Game &&
+		(state == eLuxPlayerState_Normal || state == eLuxPlayerState_HandObject) &&
+		mpPlayer->GetCurrentMoveStateData()->GetAllowsInteraction();
+}
+
+void cLuxInputHandler::ShowFlexGunSpeed()
+{
+	gpBase->mpMessageHandler->SetMessage(mbFlexGun ?
+		_W("FleX gun ") + cString::ToStringW(mlFlexGunSpeed) + _W(" m/s") : _W("FleX gun off"), 1.5f);
+}
+
+static bool GetFlexNozzle(iPhysicsWorld* apWorld, cCamera* apCamera, float speed, cMatrixf& nozzle)
+{
+	const cFlexSettings& settings = apWorld->GetFlexSettings();
+	if(speed <= 0 || settings.mfTimeScale == 0) return false;
 	const cVector3f vEye = apCamera->GetPosition();
 	const cVector3f vForward = apCamera->GetForward();
-	const int lSide = 10;
-	const cFlexSettings& settings = apWorld->GetFlexSettings();
-	// The outer particle centres span nine intervals. Leave a collision
-	// distance on both sides and a small margin for the overlap query.
-	const float fSize = (lSide - 1 + 0.1f) * settings.GetSpacing() + 2.0f * settings.GetCollisionDistance();
-	// The grid is world-aligned. Keep even its nearest corner in front of the camera.
-	const float fHalfDepth = 0.5f * fSize * (cMath::Abs(vForward.x) + cMath::Abs(vForward.y) + cMath::Abs(vForward.z));
-	const float fMinDistance = cMath::Max(0.55f, fHalfDepth + 0.1f);
+	const float margin = settings.GetCollisionDistance();
+	const float size = (iPhysicsWorld::FlexStreamWidth - 1) * settings.GetSpacing() + 2 * margin;
+	const float distance = cMath::Max(0.75f, margin + 0.5f);
+	const float travel = speed * settings.mfTimeScale * gpBase->mpEngine->GetStepSize();
 
-	// A ray prevents emitting through a thin wall. Also check the full block
-	// at the proposed position and pull it closer if a corner hits a prop.
+	// Check sight to the furthest layer, including thin and FleX meshes.
 	struct cFluidRay : cLuxClosestCharColliderCallback
 	{
 		bool BeforeIntersect(iPhysicsBody* apBody) override
@@ -1078,34 +1099,33 @@ static void EmitFlexTestBlock(iPhysicsWorld* apWorld, cCamera* apCamera)
 			return apBody->IsActive() && apBody->GetCollide() && apBody->GetCollideFlags() && !apBody->IsCharacter();
 		}
 	} ray;
-	float fDistance = cMath::Max(1.1f, fMinDistance + 0.25f);
+	float reach = distance + travel + margin;
 	ray.Reset();
-	apWorld->CastRay(&ray, vEye, vEye + vForward * fDistance, true, true, false, true);
-	if(ray.mpClosestBody) fDistance = ray.mfClosestDist - fHalfDepth;
+	apWorld->CastRay(&ray, vEye, vEye + vForward * reach, true, true, false, true);
+	if(ray.mpClosestBody || apWorld->PickFlexRigid(vEye, vForward, reach)) return false;
 
-	// Match the solver's player filter without skipping other characters.
+	// Test the full swept nozzle against Newton, including its outer rim.
+	nozzle = cMath::MatrixUnitVectors(apCamera->GetRight() * -1.0f, apCamera->GetUp(),
+		vForward, vEye + vForward * (distance + 0.5f * travel));
 	iCharacterBody* pPlayerBody = gpBase->mpPlayer->GetCharacterBody();
 	iPhysicsBody* pSkipBody = !settings.mbPlayerCollision && pPlayerBody ? pPlayerBody->GetCurrentBody() : NULL;
-	iCollideShape* pVolume = apWorld->CreateBoxShape(cVector3f(fSize), NULL);
-	while(fDistance >= fMinDistance && apWorld->CheckShapeWorldCollision(NULL, pVolume,
-			cMath::MatrixTranslate(vEye + vForward * fDistance), pSkipBody))
-		fDistance -= 0.1f;
+	iCollideShape* pVolume = apWorld->CreateBoxShape(cVector3f(size, size, travel + 2 * margin), NULL);
+	if(!pVolume) return false;
+	const bool blocked = apWorld->CheckShapeWorldCollision(NULL, pVolume, nozzle, pSkipBody);
 	apWorld->DestroyShape(pVolume);
-
-	if(fDistance < fMinDistance)
-		gpBase->mpMessageHandler->SetMessage(_W("FleX needs more space. Aim away from the obstruction."), 2.0f);
-	else if(!apWorld->EmitFlexFluid(vEye + vForward * fDistance, vForward * 3.8f, lSide))
-		gpBase->mpMessageHandler->SetMessage(_W("FleX could not emit fluid. Check the log or press F7 to clear."), 3.0f);
+	nozzle.SetTranslation(vEye + vForward * distance);
+	return !blocked;
 }
 
 //-----------------------------------------------------------------------
 
-void cLuxInputHandler::UpdateGamePlayerInput()
+void cLuxInputHandler::UpdateGamePlayerInput(bool abRightPressed)
 {
 	/////////////////
 	// Check if player is dead
 	if(mpPlayer->IsDead())
 	{
+		mbFlexFiring = false;
 		if(	mpInput->BecameTriggerd(eLuxAction_Attack) ||
 			mpInput->BecameTriggerd(eLuxAction_Interact) ||
 			mpInput->BecameTriggerd(eLuxAction_Ignite) ||
@@ -1116,15 +1136,24 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 		}
 		return;
 	}
-	if(mpPlayer->IsActive()==false) return;
-
-	cLuxMap* pMap = gpBase->mpMapHandler->GetCurrentMap();
-	if(pMap && pMap->GetPhysicsWorld())
+	if(!mpPlayer->IsActive() || mState != eLuxInputState_Game)
 	{
-		if(mpInput->BecameTriggerd(eLuxAction_ClearFlexParticles))
-			pMap->GetPhysicsWorld()->ClearFlexParticles();
-		else if(mpInput->BecameTriggerd(eLuxAction_EmitFlexFluid))
-			EmitFlexTestBlock(pMap->GetPhysicsWorld(), mpPlayer->GetCamera());
+		mbFlexFiring = false;
+		return;
+	}
+
+	if(mpInput->BecameTriggerd(eLuxAction_ToggleFlexGun))
+	{
+		mbFlexGun = !mbFlexGun;
+		mbFlexFiring = false;
+		ShowFlexGunSpeed();
+	}
+	const bool clearFluid = mpInput->BecameTriggerd(eLuxAction_ClearFlexParticles);
+	if(clearFluid)
+	{
+		cLuxMap* map = gpBase->mpMapHandler->GetCurrentMap();
+		if(map && map->GetPhysicsWorld()) map->GetPhysicsWorld()->ClearFlexParticles();
+		mbFlexFiring = false;
 	}
 
 	////////////////////
@@ -1192,9 +1221,18 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 	/////////////////
 	// Actions
 
-	//Attack
-	if(mpInput->BecameTriggerd(eLuxAction_Attack))	mpPlayer->DoAction(eLuxPlayerAction_Attack, true);
-	if(mpInput->WasTriggerd(eLuxAction_Attack))		mpPlayer->DoAction(eLuxPlayerAction_Attack, false);
+	// Route the wheel before a throw or drop can leave the grab state.
+	const bool holding = mbFlexGun && mpPlayer->GetCurrentState() == eLuxPlayerState_InteractGrab;
+	const int wheel = mpInput->GetMouse()->GetWheelDelta();
+	if(holding && wheel) mpPlayer->Scroll(float(wheel));
+
+	const bool gunReady = CanFireFlexGun();
+	const bool attack = mpInput->BecameTriggerd(eLuxAction_Attack);
+	const bool throwHeld = holding && abRightPressed;
+	if(throwHeld || (attack && !(gunReady && abRightPressed)))
+		mpPlayer->DoAction(eLuxPlayerAction_Attack, true);
+	if(mpInput->WasTriggerd(eLuxAction_Attack) && !mbFlexFiring)
+		mpPlayer->DoAction(eLuxPlayerAction_Attack, false);
 
 	//Interact
 	if(mpInput->BecameTriggerd(eLuxAction_Interact))
@@ -1230,9 +1268,21 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 	if(mpInput->WasTriggerd(eLuxAction_Lantern))	mpPlayer->DoAction(eLuxPlayerAction_Lantern, false);
 
 
-	//Scroll
-	if(mpInput->BecameTriggerd(eLuxAction_ScrollUp))	mpPlayer->Scroll(1.0f);
-	if(mpInput->BecameTriggerd(eLuxAction_ScrollDown))	mpPlayer->Scroll(-1.0f);
+	// Interaction can also have started this tick. Require a fresh right
+	// press with free hands, and cancel an existing stream on pickup.
+	const bool useGun = gunReady && CanFireFlexGun();
+	mbFlexFiring = useGun && !clearFluid && (mbFlexFiring || abRightPressed) &&
+		mpInput->IsTriggerd(eLuxAction_RightClick);
+	if(useGun && wheel)
+	{
+		mlFlexGunSpeed = int(cMath::Clamp(float(mlFlexGunSpeed) + wheel, 0, cFlexArea::MaxSpeed));
+		ShowFlexGunSpeed();
+	}
+	else if(!holding && !useGun)
+	{
+		if(mpInput->BecameTriggerd(eLuxAction_ScrollUp)) mpPlayer->Scroll(1.0f);
+		if(mpInput->BecameTriggerd(eLuxAction_ScrollDown)) mpPlayer->Scroll(-1.0f);
+	}
 
 
 	/////////////////
@@ -1359,6 +1409,19 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 
 	mpPlayer->AddYaw(-vFinalPos.x);
 	mpPlayer->AddPitch(-vFinalPos.y);
+	if(mbFlexFiring)
+	{
+		cLuxMap* map = gpBase->mpMapHandler->GetCurrentMap();
+		iPhysicsWorld* world = map ? map->GetPhysicsWorld() : nullptr;
+		cMatrixf nozzle;
+		const float speed = float(mlFlexGunSpeed);
+		if(world && GetFlexNozzle(world, mpPlayer->GetCamera(), speed, nozzle) && !world->QueueFlexStream(nozzle, speed))
+		{
+			// Avoid retrying a missing runtime or failed solver allocation every tick.
+			mbFlexFiring = false;
+			gpBase->mpMessageHandler->SetMessage(_W("FleX could not emit fluid. Check the log."), 3.0f);
+		}
+	}
 }
 
 //-----------------------------------------------------------------------

@@ -72,6 +72,23 @@ namespace flex {
 		return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 	}
 
+	static bool CollidesWithFluid(iPhysicsBody* body, bool playerCollision)
+	{
+		return body->IsActive() && body->GetCollide() && body->GetCollideFlags() &&
+			(playerCollision || !body->GetCharacterBody() || !body->GetCharacterBody()->IsFlexPlayer());
+	}
+
+	// Test the short path from the held water to a prospective new sample.
+	// The camera target alone could be on the other side of a thin wall.
+	struct cGatherRay : iPhysicsRayCallback
+	{
+		explicit cGatherRay(bool playerCollision) : playerCollision(playerCollision) {}
+		bool BeforeIntersect(iPhysicsBody* body) override { return CollidesWithFluid(body, playerCollision); }
+		bool OnIntersect(iPhysicsBody*, cPhysicsRayParams*) override { blocked = true; return false; }
+		bool playerCollision;
+		bool blocked = false;
+	};
+
 	// Intersect the whole step with the oriented box. A point test alone
 	// lets fast particles pass straight through a thin drain.
 	struct cDrain
@@ -228,8 +245,70 @@ namespace flex {
 			return true;
 		}
 
+		bool QueueStream(const cMatrixf& nozzle, float speed) override
+		{
+			if(!IsRigidPose(nozzle)) return false;
+			// Put the positive Z face of a transient inflow at the nozzle.
+			const float spacing = mParams.fluidRestDistance;
+			auto& area = mStream.area;
+			area.mBehavior = eFlexFlowBehavior_Inflow;
+			area.mvSize = cVector3f(iPhysicsWorld::FlexStreamWidth * spacing);
+			area.mtxTransform = nozzle;
+			area.mtxTransform.SetTranslation(cMath::MatrixMul(nozzle, cVector3f(0, 0, -0.5f * area.mvSize.z)));
+			area.mfInitialVelocity = speed;
+			return true;
+		}
+
+		bool BeginFluidGrab(const cVector3f& origin, const cVector3f& direction, float& distance) override
+		{
+			if(!mvHeldFluid.empty() || mlHeldRigid || !Finite(origin) || !std::isfinite(distance) ||
+				!(distance > 0 && std::abs(direction.SqrLength() - 1) < 1e-3f)) return false;
+			const auto& particles = GetParticles();
+			if(mlPending) return false;
+			const float spacing = mParams.fluidRestDistance;
+			const float hitRadius = (std::max)(0.04f, 0.85f * spacing);
+			float depth = distance;
+			int seed = -1;
+			for(int i = 0; i < static_cast<int>(particles.size()); ++i)
+			{
+				const auto delta = particles[i] - origin;
+				const float t = cMath::Vector3Dot(delta, direction);
+				if(t > 0 && t < depth && (delta - direction * t).SqrLength() <= hitRadius * hitRadius)
+				{
+					depth = t;
+					seed = i;
+				}
+			}
+			if(seed < 0) return false;
+			if(mvBallSites.empty()) BuildBallSites(spacing);
+			if(!mHeldVelocity.Reserve(*mpApi, static_cast<int>(mvBallSites.size()))) return false;
+			mvHeldFluid.push_back({seed, 0});
+			mfGatherCredit = 0;
+			mlGatherStart = 0;
+			mvHoldTarget = origin + direction * depth;
+			distance = depth;
+			return true;
+		}
+
+		bool MoveFluidGrab(const cVector3f& target) override
+		{
+			if(mvHeldFluid.empty() || !Finite(target)) return false;
+			mvHoldTarget = target;
+			return true;
+		}
+
+		void ReleaseFluidGrab(const cVector3f& velocity) override
+		{
+			if(!mvHeldFluid.empty() && Finite(velocity) && velocity.SqrLength() > 0 &&
+				!SetHeldVelocities(velocity, 0))
+				Warning("FleX could not throw held fluid. Dropping it instead.\n");
+			mvHeldFluid.clear();
+		}
+
 		void ClearFluid() override
 		{
+			mStream = {};
+			mvHeldFluid.clear();
 			mlPending = mlSurfacePending = 0;
 			mvParticles.clear();
 			mvPrevious.clear();
@@ -344,6 +423,7 @@ namespace flex {
 
 		bool SetHeldRigid(int handle, iCharacterBody* player) override
 		{
+			if(handle && !mvHeldFluid.empty()) return false;
 			if(handle ? (!player || mRigids.find(handle) == mRigids.end()) : player != nullptr) return false;
 			if(mlHeldRigid == handle && mpHolder == player) return true;
 			mlHeldRigid = handle;
@@ -383,11 +463,22 @@ namespace flex {
 			// or infer velocities from all the motion that occurred while paused.
 			if(dt <= 0)
 			{
+				mStream = {};
+				mvHeldFluid.clear();
 				mbWasPaused = true;
 				return true;
 			}
 			if((flows || !mvDrains.empty()) && !DrainFluid(flows)) return false;
-			if(flows && !UpdateFlows(*flows, dt)) return false;
+			if(!mvHeldFluid.empty())
+			{
+				GetParticles();
+				if(!mlPending) GatherFluid(world, dt);
+				// Counter gravity and close the gap over about 50 ms of simulated
+				// time. Limit each correction to 80% of the remaining distance.
+				if(mlPending || !SetHeldVelocities(world.GetFlexGravity() * -dt, (std::min)(20.0f, 0.8f / dt)))
+					mvHeldFluid.clear();
+			}
+			if(!UpdateFlows(flows, dt)) return false;
 			if(mvDrains.empty()) mvPrevious.clear();
 			else mvPrevious = mvParticles;
 
@@ -499,6 +590,140 @@ namespace flex {
 		}
 
 	private:
+		// A central sample and up to three concentric layers. A layer at n
+		// rest distances has roughly 4*pi*n^2 sites. Use a Fibonacci sphere
+		// so the outside stays round even when viewed along a grid diagonal.
+		void BuildBallSites(float spacing)
+		{
+			const int layers = (std::max)(1, (std::min)(3, int(0.22f / spacing)));
+			mfGatherRadius = 2.5f * (std::max)(spacing, (std::min)(0.22f, 4 * spacing));
+			mvBallSites.emplace_back(0.0f);
+			for(int layer = 1; layer <= layers; ++layer)
+			{
+				const int count = 12 * layer * layer;
+				const float goldenAngle = kPif * (3.0f - std::sqrt(5.0f));
+				std::vector<cVector3f> shell;
+				for(int i = 0; i < count; ++i)
+				{
+					const float y = 1.0f - (2 * i + 1) / float(count);
+					const float r = std::sqrt(1 - y * y);
+					const float angle = i * goldenAngle;
+					shell.emplace_back(r * std::cos(angle), y, r * std::sin(angle));
+				}
+
+				// Spread partial layers over the whole surface instead of filling
+				// one pole first. Compute this ordering only once per solver.
+				std::vector<float> nearest(count, 5.0f);
+				for(int i = 0; i < count; ++i)
+				{
+					const int next = int(std::max_element(nearest.begin(), nearest.end()) - nearest.begin());
+					mvBallSites.push_back(shell[next] * (layer * spacing));
+					for(int j = 0; j < count; ++j)
+						nearest[j] = (std::min)(nearest[j], (shell[next] - shell[j]).SqrLength());
+				}
+			}
+		}
+
+		void GatherFluid(iPhysicsWorld& world, float dt)
+		{
+			const int capacity = static_cast<int>(mvBallSites.size());
+			const int held = static_cast<int>(mvHeldFluid.size());
+			if(held == capacity || mvParticles.size() == mvHeldFluid.size()) return;
+
+			// Fill over roughly 0.2 simulated seconds. No burst after waiting
+			// for more water. Only inspect the fluid prefix, never rigid slots.
+			mfGatherCredit += dt * capacity / 0.2f;
+			const int budget = (std::min)(capacity - held, int(mfGatherCredit));
+			mfGatherCredit -= std::floor(mfGatherCredit);
+			if(!budget) return;
+			const auto seed = std::find_if(mvHeldFluid.begin(), mvHeldFluid.end(),
+				[](const cHeldSample& sample) { return sample.site == 0; });
+			const auto center = mvParticles[seed->index];
+			mvNearby.clear();
+			auto next = mvHeldFluid.begin();
+			for(int i = 0; i < static_cast<int>(mvParticles.size()); ++i)
+			{
+				if(next != mvHeldFluid.end() && next->index == i) { ++next; continue; }
+				const float d2 = (mvParticles[i] - center).SqrLength();
+				if(d2 <= mfGatherRadius * mfGatherRadius) mvNearby.emplace_back(d2, i);
+			}
+
+			// Prefer nearby water. Bound ray queries per step even when a wall
+			// blocks the nearest samples, resuming farther out on the next step.
+			std::sort(mvNearby.begin(), mvNearby.end());
+			if(mlGatherStart >= mvNearby.size()) mlGatherStart = 0;
+			const size_t end = (std::min)(mvNearby.size(), mlGatherStart + 48);
+			for(; mlGatherStart < end; ++mlGatherStart)
+			{
+				const auto& candidate = mvNearby[mlGatherStart];
+				const auto& p = mvParticles[candidate.second];
+				if(candidate.first > 1e-10f)
+				{
+					cGatherRay ray(world.GetFlexSettings().mbPlayerCollision);
+					world.CastRay(&ray, center, p, false, false, false, true);
+					float distance = std::sqrt(candidate.first);
+					if(ray.blocked || world.PickFlexRigid(center, (p - center) / distance, distance)) continue;
+				}
+				// Swap destinations if that reduces total squared travel. This
+				// reduces crossings as a flat puddle folds into the ball.
+				int site = static_cast<int>(mvHeldFluid.size());
+				for(auto& sample : mvHeldFluid)
+				{
+					if(!sample.site) continue;
+					if(cMath::Vector3Dot(p - mvParticles[sample.index],
+							mvBallSites[site] - mvBallSites[sample.site]) < 0)
+						std::swap(site, sample.site);
+				}
+				mvHeldFluid.push_back({candidate.second, site});
+				if(static_cast<int>(mvHeldFluid.size()) == held + budget) break;
+			}
+			if(static_cast<int>(mvHeldFluid.size()) == held) return;
+			mlGatherStart = 0;
+			std::sort(mvHeldFluid.begin(), mvHeldFluid.end());
+		}
+
+		// Apply a bounded velocity correction. FleX still owns positions, mass and
+		// collision response. A throw uses zero gain and one common velocity.
+		bool SetHeldVelocities(const cVector3f& velocity, float gain)
+		{
+			const int count = static_cast<int>(mvHeldFluid.size());
+			cFloat3* velocities = mHeldVelocity.Map();
+			if(!velocities) return false;
+			// Scale all velocities together. Clamping them independently can
+			// compress the ball on a fast turn and eject particles.
+			const float limit2 = mParams.maxSpeed * mParams.maxSpeed;
+			float maxSpeed2 = limit2;
+			for(int i = 0; i < count; ++i)
+			{
+				const auto& sample = mvHeldFluid[i];
+				const auto error = mvHoldTarget + mvBallSites[sample.site] - mvParticles[sample.index];
+				const auto v = velocity + error * gain;
+				maxSpeed2 = (std::max)(maxSpeed2, v.SqrLength());
+				velocities[i] = {v.x, v.y, v.z};
+			}
+			if(maxSpeed2 > limit2)
+			{
+				const float scale = mParams.maxSpeed / std::sqrt(maxSpeed2);
+				for(int i = 0; i < count; ++i)
+				{
+					auto& v = velocities[i];
+					v = {v.x * scale, v.y * scale, v.z * scale};
+				}
+			}
+			mHeldVelocity.Unmap();
+			// Upload adjacent solver slots together, leaving all other velocities intact.
+			for(int i = 0; i < count; )
+			{
+				const int first = mvHeldFluid[i].index;
+				int run = 1;
+				while(i + run < count && mvHeldFluid[i + run].index == first + run) ++run;
+				const NvFlexCopyDesc range = {i, first, run};
+				mpApi->SetVelocities(mpSolver, mHeldVelocity.Get(), &range);
+				i += run;
+			}
+			return true;
+		}
+
 		void MoveParticles(int from, int to, int count)
 		{
 			const NvFlexCopyDesc read = {from, 0, count}, write = {0, to, count};
@@ -555,6 +780,26 @@ namespace flex {
 			}
 			if(remaining == count) return true;
 
+			// Forget drained samples before new inflows can reuse their slots.
+			auto removed = std::remove_if(mvHeldFluid.begin(), mvHeldFluid.end(),
+				[&](const cHeldSample& s) { return mvRemoved[s.index]; });
+			if(removed != mvHeldFluid.end())
+			{
+				mvHeldFluid.erase(removed, mvHeldFluid.end());
+				// Close holes from the outside in. If the seed drained, another
+				// survivor takes the center before gathering can resume.
+				std::vector<bool> used(mvHeldFluid.size());
+				for(const auto& s : mvHeldFluid)
+					if(s.site < int(used.size())) used[s.site] = true;
+				int hole = 0;
+				for(auto& s : mvHeldFluid)
+				{
+					if(s.site < int(used.size())) continue;
+					while(used[hole]) ++hole;
+					s.site = hole++;
+				}
+			}
+			auto held = mvHeldFluid.begin();
 			// Fill only the holes in the surviving prefix. Move contiguous
 			// runs on-device so we never read velocities back or touch rigids.
 			int tail = remaining;
@@ -569,9 +814,16 @@ namespace flex {
 					!mMoveVelocities.Reserve(*mpApi, mlMaxParticles)) return false;
 				MoveParticles(tail, i, run);
 				std::copy_n(mvParticles.begin() + tail, run, mvParticles.begin() + i);
+				while(held != mvHeldFluid.end() && held->index < tail) ++held;
+				while(held != mvHeldFluid.end() && held->index < tail + run)
+				{
+					held->index += i - tail;
+					++held;
+				}
 				tail += run;
 				i += run;
 			}
+			std::sort(mvHeldFluid.begin(), mvHeldFluid.end());
 			mvParticles.resize(remaining);
 			mvSurface.clear();
 			mlSurfacePending = 0;
@@ -610,7 +862,14 @@ namespace flex {
 			}
 		}
 
-		bool QueueFlow(int id, cFlexFlows::cFlow& flow, float dt)
+		static bool InNozzle(int x, int y)
+		{
+			const int width = iPhysicsWorld::FlexStreamWidth;
+			const int dx = 2 * x + 1 - width, dy = 2 * y + 1 - width;
+			return dx * dx + dy * dy <= width * width;
+		}
+
+		bool QueueFlow(int id, cFlexFlows::cFlow& flow, float dt, bool circular = false)
 		{
 			const auto& area = flow.area;
 			const bool inflow = area.mBehavior == eFlexFlowBehavior_Inflow;
@@ -623,6 +882,12 @@ namespace flex {
 				// Consume whole layers even at capacity or behind an obstruction.
 				// Keep only the fractional distance for the next running step.
 				flow.distance += double(area.mfInitialVelocity) * dt;
+				// A quick tap should emit a layer even at low speed.
+				if(circular && !flow.seeded)
+				{
+					flow.distance = (std::max)(flow.distance, double(spacing));
+					flow.seeded = true;
+				}
 				layers = std::floor(flow.distance / spacing);
 				flow.distance -= layers * spacing;
 				if(layers < 1 || !available) return true;
@@ -634,7 +899,14 @@ namespace flex {
 			}
 
 			const cFlexGrid grid(area, spacing);
-			const uint64_t sites = grid.GetCount();
+			uint64_t sites = grid.GetCount();
+			if(circular)
+			{
+				sites = 0;
+				for(int y = 0; y < grid.mvCount.y; ++y)
+				for(int x = 0; x < grid.mvCount.x; ++x)
+					if(InNozzle(x, y)) ++sites;
+			}
 			if(!sites || sites > static_cast<uint64_t>(available))
 			{
 				if(!inflow)
@@ -661,7 +933,7 @@ namespace flex {
 			for(int y = 0; y < count.y; ++y)
 			for(int x = 0; x < count.x; ++x, ++index)
 			{
-				if(mvOccupied[index]) continue;
+				if(mvOccupied[index] || (circular && !InNozzle(x, y))) continue;
 				const cVector3f local = origin + cVector3f(float(x), float(y), float(z)) * spacing;
 				const cVector3f p = cMath::MatrixMul(area.mtxTransform, local);
 				const cVector3f start = inflow ?
@@ -673,15 +945,30 @@ namespace flex {
 			return true;
 		}
 
-		bool UpdateFlows(cFlexFlows& flows, float dt)
+		bool UpdateFlows(cFlexFlows* flows, float dt)
 		{
 			// Give the one-time fill priority. All sources share one upload.
 			mvNewParticles.clear();
 			mvNewVelocities.clear();
-			for(auto behavior : {eFlexFlowBehavior_Geometry, eFlexFlowBehavior_Inflow})
-			for(auto& entry : flows.areas)
-				if(entry.second.area.mBehavior == behavior && !QueueFlow(entry.first, entry.second, dt))
-					return false;
+			if(flows)
+			{
+				for(auto behavior : {eFlexFlowBehavior_Geometry, eFlexFlowBehavior_Inflow})
+				for(auto& entry : flows->areas)
+					if(entry.second.area.mBehavior == behavior && !QueueFlow(entry.first, entry.second, dt))
+						return false;
+			}
+			// A stream needs a fresh request every step. Retain only its fractional
+			// layer between consecutive requests, never a backlog across pauses.
+			if(mStream.area.mfInitialVelocity > 0)
+			{
+				if(!QueueFlow(0, mStream, dt, true)) return false;
+				mStream.area.mfInitialVelocity = 0;
+			}
+			else
+			{
+				mStream.seeded = false;
+				mStream.distance = 0;
+			}
 
 			if(!mvNewParticles.empty())
 			{
@@ -925,9 +1212,7 @@ namespace flex {
 			{
 				iPhysicsBody* body = it.Next();
 				// Sleeping bodies still collide. Inactive bodies and triggers do not.
-				if(!body->IsActive() || !body->GetCollide() || !body->GetCollideFlags() ||
-				   (!world.GetFlexSettings().mbPlayerCollision && body->GetCharacterBody() &&
-				    body->GetCharacterBody()->IsFlexPlayer()))
+				if(!CollidesWithFluid(body, world.GetFlexSettings().mbPlayerCollision))
 				{
 					ForgetBody(body);
 					continue;
@@ -1001,6 +1286,19 @@ namespace flex {
 		NvFlexSolver* mpSolver = nullptr;
 		NvFlexParams mParams = {};
 		std::vector<cVector3f> mvParticles;
+		cFlexFlows::cFlow mStream;
+		struct cHeldSample
+		{
+			int index, site;
+			bool operator<(const cHeldSample& other) const { return index < other.index; }
+		};
+		std::vector<cHeldSample> mvHeldFluid;
+		std::vector<cVector3f> mvBallSites;
+		std::vector<std::pair<float, int>> mvNearby;
+		float mfGatherRadius = 0, mfGatherCredit = 0;
+		size_t mlGatherStart = 0;
+		cVector3f mvHoldTarget;
+		cBuffer<cFloat3> mHeldVelocity;
 		std::vector<cDrain> mvDrains, mvLastDrains;
 		std::vector<cVector3f> mvPrevious;
 		std::vector<unsigned char> mvRemoved, mvOccupied;

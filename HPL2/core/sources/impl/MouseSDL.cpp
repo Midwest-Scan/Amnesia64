@@ -50,9 +50,6 @@ namespace hpl {
 		mvMouseRelPos = cVector2l(0,0);
 		mvMouseAbsPos = cVector2l(0,0);
 
-		mbWheelUpMoved = false;
-		mbWheelDownMoved = false;
-
 		mbFirstTime = true;
 	}
 
@@ -82,8 +79,7 @@ namespace hpl {
 		
 		iLowLevelGraphics *pLowLevelGfx = mpLowLevelInputSDL->GetLowLevelGraphics();
 		//mvMouseRelPos = cVector2f(0,0);
-		mbWheelUpMoved = false;
-		mbWheelDownMoved = false;
+		mlWheelDelta = 0;
 
 		std::list<SDL_Event>::iterator it = mpLowLevelInputSDL->mlstEvents.begin();
 		for(; it != mpLowLevelInputSDL->mlstEvents.end(); ++it)
@@ -122,17 +118,11 @@ namespace hpl {
 				if(buttonState & SDL_BUTTON(3)) mvMButtonArray[eMouseButton_Right] = true;*/
 			}
 #if SDL_VERSION_ATLEAST(2, 0, 0)
-            else if(pEvent->type == SDL_MOUSEWHEEL)
-            {
-                if (pEvent->wheel.y > 0) {
-                    mvMButtonArray[eMouseButton_WheelUp] = true;
-                    mbWheelUpMoved = true;
-                } else {
-                    mvMButtonArray[eMouseButton_WheelDown] = true;
-                    mbWheelDownMoved = true;
-                }
-                break;
-            }
+			else if(pEvent->type == SDL_MOUSEWHEEL)
+			{
+				// A button release can follow a wheel event in the same update.
+				mlWheelDelta += pEvent->wheel.y;
+			}
 #endif
 			else
 			{
@@ -149,22 +139,18 @@ namespace hpl {
 					case SDL_BUTTON_X2: mvMButtonArray[eMouseButton_Button7] = bButtonIsDown;break;
 #if !SDL_VERSION_ATLEAST(2, 0, 0)
 					case SDL_BUTTON_WHEELUP: 
-						mvMButtonArray[eMouseButton_WheelUp] = bButtonIsDown;
-						if(bButtonIsDown) mbWheelUpMoved = true;
+						if(bButtonIsDown) ++mlWheelDelta;
 						break;
 					case SDL_BUTTON_WHEELDOWN: 
-						mvMButtonArray[eMouseButton_WheelDown] = bButtonIsDown;
-						if(bButtonIsDown) mbWheelDownMoved = true;
+						if(bButtonIsDown) --mlWheelDelta;
 						break;
 #endif
 				}
 			}
 		}
 
-		if(mbWheelDownMoved)	mvMButtonArray[eMouseButton_WheelDown] = true;
-		else					mvMButtonArray[eMouseButton_WheelDown] = false;
-		if(mbWheelUpMoved)		mvMButtonArray[eMouseButton_WheelUp] = true;
-		else					mvMButtonArray[eMouseButton_WheelUp] = false;
+		mvMButtonArray[eMouseButton_WheelDown] = mlWheelDelta < 0;
+		mvMButtonArray[eMouseButton_WheelUp] = mlWheelDelta > 0;
 		
 		int lX,lY; 
 		SDL_GetRelativeMouseState(&lX, &lY);

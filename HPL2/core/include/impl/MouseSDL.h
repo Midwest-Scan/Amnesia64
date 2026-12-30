@@ -62,8 +62,6 @@ namespace hpl {
 
 		cLowLevelInputSDL *mpLowLevelInputSDL;
 		
-		bool mbWheelUpMoved;
-		bool mbWheelDownMoved;
 	};
 
 };

@@ -81,7 +81,7 @@ Copy [wood_box02.flex](HPL2/examples/FleX/wood_box02.flex) into the game's
 Run the Level Editor built from this solution and open **Entities**. Select
 **wood_box02.flex** in the container folder, place it above the floor,
 and save the map. The entry without the extension is the normal Newton prop.
-Test in Lux by firing fluid at the FleX box with **F6**.
+To test the box in Lux, press **F6** and hold **right mouse** to spray it.
 
 The editor previews the original mesh without a solver. A placement uses
 the existing map entity file index, ID, transform and active flag. No
@@ -338,14 +338,33 @@ anisotropy data falls back independently to raw centers or spherical samples.
 
 ### Fluid controls
 
-During gameplay, aim into open space and press **F6** to launch 1,000 particles
-at 3.8 m/s. If fewer than 1,000 slots are free, the entire emission is skipped.
-**F7** clears fluid and preserves rigid bodies and their motion. Geometry
-stays empty until reactivated or reloaded. Active inflows continue emitting.
+Press **F6** to toggle the FleX gun. With your hands free, tap **right mouse**
+to fire or hold it for a continuous stream along your line of sight. The wheel
+adjusts the speed by 1 m/s per step from 0 to 15 m/s. Zero stops the flow.
+The speed starts at 3 m/s each time Lux launches and survives toggling the gun
+and changing maps.
+
+With the gun on or off, hold **left mouse** on liquid within normal grab reach.
+The selected particle draws in nearby water to form a ball. With the default
+particle spacing, it gathers from within 55 cm and holds up to 169 particles
+in a ball roughly 22 cm in radius. A small droplet can grow as you move it
+through more water. The grab never creates extra liquid.
+
+Nearby interactable objects take priority. While holding water or a prop,
+scroll to adjust its distance, release **left mouse** to drop it or press
+**right mouse** to throw it. The water flows freely again on release. Press
+**right mouse** again to resume spraying.
+
+**F7** stops the gun's current stream and clears fluid. Rigid bodies keep their
+motion. Geometry stays empty until reactivated or reloaded. Active map inflows
+continue emitting.
 
 ### Engine integration
 
-- `iPhysicsWorld::EmitFlexFluid(center, velocity, side)` spawns a cubic lattice of
+- `iPhysicsWorld::QueueFlexStream(nozzle, speed)` requests one simulation step
+  of circular inflow along local +Z. The nozzle spans eight cells and emits
+  up to 52 particles per layer. Map sources have priority for available slots.
+  `EmitFlexFluid(center, velocity, side)` spawns a cubic lattice of
   `side³` particles at the active rest distance. `ClearFlexParticles()`
   releases the solver if no rigid bodies or running inflows remain.
 - Each unpaused FleX update runs after Newton with the configured time scale,
@@ -372,7 +391,8 @@ MSBuild.exe HPL2\tests\FlexSmoke.vcxproj /t:Run /p:Configuration=Release /p:Plat
 The test covers map settings round trips, session isolation, surface readback,
 smoothing, anisotropy, live water shading settings, XML validation,
 mesh sampling, cache reuse, pivot transforms,
-throw velocity, spin, sliding friction, holder collision filtering, fluid and
+stream direction and timing, gathering water around obstacles and outflows, throw velocity,
+spin, sliding friction, holder collision filtering, fluid and
 rigid collisions, removal during motion, clearing, restarting, capacity,
 custom spacing, gravity, pause and resume, and player collision filtering.
 It requires no game assets or window.

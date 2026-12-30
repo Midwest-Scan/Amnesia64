@@ -133,6 +133,13 @@ namespace hpl {
 		bool HasFlexSolver() const { return mpFlex != nullptr; }
 
 		bool EmitFlexFluid(const cVector3f& avCenter, const cVector3f& avVelocity, int alSide);
+		// A circular nozzle emits along local +Z for the next physics step only.
+		static constexpr int FlexStreamWidth = 8;
+		bool QueueFlexStream(const cMatrixf& aNozzle, float afSpeed);
+		// Pick a seed along a unit ray and gather nearby water into a ball while held.
+		bool BeginFlexFluidGrab(const cVector3f& avOrigin, const cVector3f& avDirection, float& afDistance);
+		bool MoveFlexFluidGrab(const cVector3f& avTarget);
+		void ReleaseFlexFluidGrab(const cVector3f& avVelocity = cVector3f(0));
 		// Register active map areas. Geometry fills once per activation.
 		bool SetFlexArea(int alID, const cFlexArea& aArea);
 		void RemoveFlexArea(int alID);
